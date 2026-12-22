@@ -1,7 +1,7 @@
 import * as geo from './geo.js';
 import * as db from './db.js';
 import { toGPX, toKML, readFile, fetchParcels } from './files.js';
-import { TYPES, SPECIES, STATUSES, MAPS, CREDIT, START_VIEW, PARCELS } from './config.js';
+import { TYPES, DRAW, SPECIES, STATUSES, MAPS, CREDIT, START_VIEW, PARCELS } from './config.js';
 
 const $ = id => document.getElementById(id);
 // Build page elements. Text always goes in as text, never as HTML.
@@ -95,7 +95,15 @@ function drawFeatures() {
         : L.polygon(f.coords, { color: t.color, weight: f.type === 'boundary' ? 4 : 3, fillOpacity: f.type === 'boundary' ? 0 : 0.25 }).addTo(shapeLayer);
     if (S.names) l.bindTooltip(document.createTextNode(title(f)).textContent.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])),
       { permanent: true, className: 'nm', direction: f.kind === 'point' ? 'right' : 'center' });
-    l.on('click', e => { if (drawing || picking) return; L.DomEvent.stop(e); showFeature(f.id); });
+    const tap = e => {
+      if (picking) return;
+      // While drawing, tapping a pin joins the line to that pin.
+      if (drawing) { if (f.kind === 'point') addVertex([...f.coords[0]]); return; }
+      L.DomEvent.stop(e); showFeature(f.id);
+    };
+    l.on('click', tap);
+    // A wide invisible line on top makes thin lines easy to tap with a finger.
+    if (f.kind === 'line') L.polyline(f.coords, { weight: 28, opacity: 0 }).on('click', tap).addTo(shapeLayer);
   }
 }
 function drawParcels() {
@@ -323,18 +331,28 @@ function movePin(f) {
 
 // ---------- Measuring and drawing ----------
 let drawing = null;
-function startDraw(edit) {
+function drawSheet() {
+  const start = (d, t) => btn(t, () => startDraw(null, d));
+  sheet('Draw or measure', h('h3', {}, 'Draw and save'), h('div', { className: 'types' }, DRAW.map(d =>
+    h('button', { type: 'button', onclick: guard(() => startDraw(null, d)) }, h('i', {}, typeOf(d.type).icon), d.text))),
+    h('div', { className: 'row' }, start({ kind: 'line' }, 'Other line'), start({ kind: 'area' }, 'Other area')),
+    h('h3', {}, 'Just measure'), h('div', { className: 'row' }, start({ kind: 'line', measure: true }, 'Distance'), start({ kind: 'area', measure: true }, 'Area')),
+    h('p', { className: 'dim' }, 'To change something already drawn, tap it on the map and choose Edit shape.'));
+}
+function startDraw(edit, want = {}) {
   signLayer.clearLayers(); closeSheet(); setFollow(false);
-  drawing = { pts: edit ? edit.coords.map(p => [...p]) : [], area: edit ? edit.kind === 'area' : false, edit };
+  drawing = { pts: edit ? edit.coords.map(p => [...p]) : [], area: (edit || want).kind === 'area', edit, want, past: [] };
   if (edit) map.fitBounds(edit.coords, { padding: [40, 160] });
   drawFeatures(); paintDraw();
 }
 function stopDraw() { drawing = null; drawLayer.clearLayers(); $('draw').hidden = true; drawFeatures(); }
-function addVertex(p) { drawing.pts.push(p); paintDraw(); }
+// Remember the shape before each change, so Undo steps back through all of them.
+const remember = () => drawing.past.push(drawing.pts.map(p => [...p]));
+function addVertex(p) { remember(); drawing.pts.push(p); paintDraw(); }
 function measureText() {
   const { pts, area } = drawing;
   if (area) return pts.length < 3 ? 'Tap at least 3 corners' : geo.selfCrosses(pts) ? 'The outline crosses itself. Drag a corner to fix it.' : `${geo.fmtArea(geo.area(pts))} · ${geo.fmtDist(geo.pathLength(pts, true))} around`;
-  return pts.length < 2 ? 'Tap the map to add points' : geo.fmtDist(geo.pathLength(pts));
+  return pts.length < 2 ? (pts.length ? 'Tap the next point' : 'Tap the map where it starts') : geo.fmtDist(geo.pathLength(pts));
 }
 function paintDraw() {
   const d = drawing, text = h('strong', {}, measureText());
@@ -342,22 +360,32 @@ function paintDraw() {
   const shape = (d.area ? L.polygon : L.polyline)(d.pts, { color: '#d50000', weight: 3, fillOpacity: 0.15, interactive: false }).addTo(drawLayer);
   d.pts.forEach((p, i) => {
     const m = L.marker(p, { draggable: true, icon: L.divIcon({ className: 'vx', iconSize: [20, 20] }) }).addTo(drawLayer);
+    m.on('dragstart', remember);
     m.on('drag', () => { const q = m.getLatLng(); d.pts[i] = [q.lat, q.lng]; shape.setLatLngs(d.pts); text.textContent = measureText(); });
+    m.on('dragend', paintDraw);
+  });
+  // The small dots halfway along each side add a new corner when dragged.
+  if (d.pts.length > 1) d.pts.forEach((p, i) => {
+    if (i === d.pts.length - 1 && (!d.area || d.pts.length < 3)) return;
+    const q = d.pts[(i + 1) % d.pts.length];
+    const m = L.marker([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], { draggable: true, zIndexOffset: -500, icon: L.divIcon({ className: 'mid', iconSize: [14, 14] }) }).addTo(drawLayer);
+    m.on('dragstart', () => { remember(); d.pts.splice(i + 1, 0, [0, 0]); });
+    m.on('drag', () => { const c = m.getLatLng(); d.pts[i + 1] = [c.lat, c.lng]; shape.setLatLngs(d.pts); text.textContent = measureText(); });
     m.on('dragend', paintDraw);
   });
   const bad = d.area ? d.pts.length < 3 || geo.selfCrosses(d.pts) : d.pts.length < 2;
   const save = btn('Save', async () => {
     const pts = d.pts, kind = d.area ? 'area' : 'line', edit = d.edit;
     if (edit) { await store({ ...features.get(edit.id), coords: pts, kind }); stopDraw(); toast('Shape saved'); return showFeature(edit.id); }
-    stopDraw(); editFeature({ kind, coords: pts });
+    stopDraw(); editFeature({ kind, type: d.want.type || '', coords: pts });
   }, 'go'); save.disabled = bad;
   $('draw').hidden = false;
-  $('draw').replaceChildren(h('div', {}, text),
+  $('draw').replaceChildren(...[h('div', { className: 'dim' }, d.edit ? title(d.edit) : d.want.text || (d.want.measure ? 'Measuring' : 'Drawing')), h('div', {}, text),
+    d.pts.length > 1 && h('div', { className: 'dim' }, 'Drag a dot to adjust. Drag a small dot to add a bend.'),
     h('div', { className: 'row' },
-      d.edit ? null : btn(d.area ? 'Measure distance' : 'Measure area', () => { d.area = !d.area; paintDraw(); }),
       btn('Add my spot', () => stale() ? toast('No current GPS position') : addVertex([fix.lat, fix.lon])),
-      btn('Undo', () => { d.pts.pop(); paintDraw(); })),
-    h('div', { className: 'row' }, btn('Close', stopDraw), save));
+      btn('Undo', () => { if (d.past.length) d.pts = d.past.pop(); paintDraw(); })),
+    h('div', { className: 'row' }, btn('Close', stopDraw), save)].filter(Boolean));
 }
 
 // ---------- List ----------
@@ -602,8 +630,8 @@ function typesSheet() {
 }
 
 // ---------- Start ----------
-const go = { pin: pinSheet, measure: () => { stopPick(); startDraw(); }, list: listSheet, layers: layersSheet, more: moreSheet };
-$('bar').onclick = guard(e => { const k = e.target.closest('button')?.dataset.go; if (!k) return; if (drawing?.pts.length && k !== 'layers') return toast('Save or close the measurement first'); if (drawing) stopDraw(); if (picking) stopPick(); return go[k](); });
+const go = { pin: pinSheet, draw: drawSheet, list: listSheet, layers: layersSheet, more: moreSheet };
+$('bar').onclick = guard(e => { const k = e.target.closest('button')?.dataset.go; if (!k) return; if (drawing?.pts.length && k !== 'layers') return toast('Save or close your drawing first'); if (drawing) stopDraw(); if (picking) stopPick(); return go[k](); });
 guard(async () => {
   for (const k of Object.keys(S)) { const v = await db.get('settings', k); if (v !== undefined) S[k] = v; }
   features = new Map((await db.all('features')).map(f => [f.id, f])); parcelSets = await db.all('parcels');
@@ -614,6 +642,9 @@ guard(async () => {
   const old = !S.lastBackup || Date.now() - new Date(S.lastBackup) > 14 * 864e5;
   if (!(rec && rec.left <= 30) && live().length > 4 && old && needsBackup()) toast('It has been a while since your last backup. See More.', 6000);
   navigator.storage?.persist?.();
-  if ('serviceWorker' in navigator) await navigator.serviceWorker.register('sw.js');
+  if ('serviceWorker' in navigator) {
+    if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => toast('Land Map was updated. Close and reopen it to use the new version.', 9000));
+    await navigator.serviceWorker.register('sw.js');
+  }
   document.body.dataset.ready = '1';
 })();

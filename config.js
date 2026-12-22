@@ -17,8 +17,19 @@ export const TYPES = [
   { id: 'otherstuff', name: "Other people's stuff", icon: '🚩', color: '#d32f2f', kinds: ['point'], check: true },
   { id: 'corner', name: 'Survey corner', icon: '📐', color: '#ad1457', kinds: ['point'] },
   { id: 'boundary', name: 'Survey boundary', icon: '⬛', color: '#d500f9', kinds: ['area', 'line'] },
-  { id: 'path', name: 'Trail, road or fence', icon: '🥾', color: '#795548', kinds: ['line'] },
+  { id: 'fence', name: 'Fence', icon: '🚧', color: '#ff6d00', kinds: ['line'], check: true },
+  { id: 'gate', name: 'Gate', icon: '🚪', color: '#e65100', kinds: ['point'], check: true },
+  { id: 'path', name: 'Trail or road', icon: '🥾', color: '#795548', kinds: ['line'] },
   { id: 'other', name: 'Other', icon: '📍', color: '#5e35b1', kinds: ['point', 'line', 'area'] }
+];
+// What the Draw button offers. Each one starts a line or an area of that type.
+export const DRAW = [
+  { type: 'fence', kind: 'line', text: 'Fence line' },
+  { type: 'path', kind: 'line', text: 'Trail or road' },
+  { type: 'water', kind: 'line', text: 'Stream' },
+  { type: 'pasture', kind: 'area', text: 'Pasture' },
+  { type: 'foodplot', kind: 'area', text: 'Food plot' },
+  { type: 'trees', kind: 'area', text: 'Tree planting' }
 ];
 export const SPECIES = ['Black locust', 'Apple', 'Pear', 'Peach', 'Pecan', 'Walnut', 'Chestnut', 'Oak', 'Redwood'];
 export const STATUSES = ['Planned', 'In place', 'Needs work', 'Missing', 'Removed'];
