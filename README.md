@@ -5,6 +5,7 @@ An offline property map for an Android phone. It is a plain web page with no bui
 - `config.js`: the easy things to change (pin types, tree list, statuses).
 - `states.js`: maps, property lines and posting rules for Vermont and New Hampshire.
 - `outlines.js`: state shapes for the single-state view. `search.js`: finding a property by address or ID.
+- `share.js`: what may go into a file for other people, and how files are merged.
 - `app.js`: the screens. `geo.js`: distances, areas, survey and sign math. `files.js`: GPX, KML, GeoJSON and parcel downloads. `db.js`: storage on the phone.
 - `sw.js`: keeps the app available offline. **Change `VERSION` in this file every time any file changes**, or phones keep the old copy.
 - Tests: `node --test tests/*.mjs`

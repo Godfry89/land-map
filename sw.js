@@ -1,7 +1,7 @@
 // Keeps a copy of the app on the phone so it opens with no signal.
 // Change VERSION whenever any app file changes, or phones keep the old one.
-const VERSION = 'land-map-5';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'states.js', 'outlines.js', 'search.js', 'geo.js', 'db.js', 'files.js', 'manifest.webmanifest',
+const VERSION = 'land-map-6';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'states.js', 'outlines.js', 'search.js', 'share.js', 'geo.js', 'db.js', 'files.js', 'manifest.webmanifest',
   'vendor/leaflet.js', 'vendor/leaflet.css', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(
   caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));

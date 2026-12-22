@@ -1,6 +1,8 @@
 # Never publish personal data
 *backup*.json
 *starter*.json
+land-map-*.json
+land-map-*.txt
 *.gpx
 *.kml
 *.geojson

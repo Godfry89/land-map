@@ -1,5 +1,6 @@
 import * as geo from './geo.js';
 import * as db from './db.js';
+import { shareable, forSharing, sharePackage, mergePlace } from './share.js';
 import { toGPX, toKML, readFile, fetchParcels } from './files.js';
 import { GROUPS, TYPES, DRAW, SPECIES, STATUSES } from './config.js';
 import { OUTLINES } from './outlines.js';
@@ -39,7 +40,7 @@ function guard(fn) {
 }
 
 // ---------- State ----------
-const S = { map: MAPS[0].id, names: true, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, recorded: '', state: '' };
+const S = { map: MAPS[0].id, names: true, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, recorded: '', state: '' };
 let features = new Map(), parcelSets = [], fix = null, follow = false, target = null, heading = null;
 const saveS = k => db.put('settings', S[k], k);
 const types = () => [...TYPES, ...S.types];
@@ -203,6 +204,7 @@ function navigateTo(f) {
   if (fix) map.fitBounds([[fix.lat, fix.lon], target.pos], { padding: [60, 120], maxZoom: 18 });
 }
 function updateNav() {
+  if (!target === $('nag').hidden) showNag();
   $('nav').hidden = !target;
   if (!target) return;
   const stop = btn('Stop', () => { target = null; stayAwake(false); drawMe(); updateNav(); });
@@ -267,32 +269,35 @@ function averageSheet(done) {
 }
 
 // ---------- Create and edit ----------
-async function store(f) { f.updated = now(); await db.put('features', f); features.set(f.id, f); drawFeatures(); }
+async function store(f) { f.updated = now(); await db.put('features', f); features.set(f.id, f); drawFeatures(); showNag(); }
+const isForage = t => groupOf(t) === 'foraging';
 function editFeature(d) {
   const old = d.id ? d : null, f = { type: '', name: '', notes: '', species: '', status: '', ...d };
   const name = h('input', { value: f.name, maxLength: 120, placeholder: 'Optional' }), notes = h('textarea', { value: f.notes });
   const species = h('input', { value: f.species, placeholder: 'For example, black locust', list: 'sp' });
   const status = h('select', {}, h('option', { value: '' }, 'Not set'), STATUSES.map(s => h('option', { value: s }, s))); status.value = f.status;
   const sp = h('div', {}, field('Kind of tree', species), h('datalist', { id: 'sp' }, SPECIES.map(s => h('option', { value: s }))));
+  // Foraging spots start out private. Once the person touches the box, their choice stands.
+  const priv = h('input', { type: 'checkbox', checked: !!f.private, onchange: () => touched = true }); let touched = !!old;
   const grid = h('div', { className: 'types' });
   const paint = () => {
     const fits = types().filter(t => t.kinds.includes(f.kind) || t.id === f.type);
     grid.replaceChildren(...GROUPS.flatMap(g => {
       const l = fits.filter(t => groupOf(t) === g.id);
       return l.length ? [h('h3', {}, g.name), ...l.map(t =>
-        h('button', { type: 'button', className: t.id === f.type ? 'on' : '', onclick: () => { f.type = t.id; paint(); } }, h('i', {}, t.icon), t.name))] : [];
+        h('button', { type: 'button', className: t.id === f.type ? 'on' : '', onclick: () => { f.type = t.id; if (!touched) priv.checked = isForage(t); paint(); } }, h('i', {}, t.icon), t.name))] : [];
     }));
     sp.hidden = !typeOf(f.type).species;
   };
   paint();
   sheet(old ? 'Edit' : f.kind === 'point' ? 'New pin' : f.kind === 'line' ? 'Save this line' : 'Save this area',
     size(f) && h('p', {}, h('strong', {}, size(f))), f.acc ? h('p', { className: 'dim' }, `Accurate to about ${Math.round(f.acc / geo.FT)} ft`) : null,
-    grid, field('Name', name), sp, field('Status', status), field('Notes', notes),
+    grid, field('Name', name), sp, field('Status', status), field('Notes', notes), h('label', { className: 'c' }, priv, h('span', {}, '🔒 Private spot: leave out of files I share')),
     h('div', { className: 'row' }, btn('Cancel', closeSheet), btn('Save', async () => {
       if (!f.type) return toast('Choose a type first');
       const latest = old ? features.get(f.id) : null;
       const v = { ...f, ...latest, type: f.type, id: f.id || uid(), created: f.created || now(), checks: latest?.checks || f.checks || [],
-        name: name.value.trim(), notes: notes.value.trim(), species: typeOf(f.type).species ? species.value.trim() : '', status: status.value };
+        name: name.value.trim(), notes: notes.value.trim(), species: typeOf(f.type).species ? species.value.trim() : '', status: status.value, private: priv.checked };
       await store(v);
       if (S.hidden.includes(v.type)) { S.hidden = S.hidden.filter(t => t !== v.type); await saveS('hidden'); drawFeatures(); }
       toast('Saved'); showFeature(v.id);
@@ -306,7 +311,7 @@ async function showFeature(id) {
     for (const x of file.files) await db.put('photos', { id: uid(), featureId: id, at: now(), ...await shrink(x) });
     await store(features.get(id)); toast(n > 1 ? 'Photos saved' : 'Photo saved'); showFeature(id);
   }) });
-  const info = [t.name, f.species, f.status].filter(Boolean).join(' · ');
+  const info = [f.private && '🔒 Private', t.name, f.species, f.status].filter(Boolean).join(' · ');
   sheet(`${t.icon} ${title(f)}`, h('p', {}, info), size(f) && h('p', {}, h('strong', {}, size(f)), f.kind === 'area' ? ` · ${geo.fmtDist(geo.pathLength(f.coords, true))} around` : ''),
     f.notes && h('p', {}, f.notes),
     h('p', { className: 'dim' }, `${c[0].toFixed(6)}, ${c[1].toFixed(6)}`, f.acc ? ` · accurate to about ${Math.round(f.acc / geo.FT)} ft` : '', f.how ? ` · ${f.how}` : '', h('br'), `Added ${when(f.created)}`),
@@ -420,7 +425,7 @@ function listSheet() {
     else if (listSort === 'near' && me) l.sort((a, b) => geo.distance(me, center(a)) - geo.distance(me, center(b)));
     else l.sort((a, b) => b.created.localeCompare(a.created));
     box.replaceChildren(...l.map(f => h('button', { className: 'item', onclick: guard(() => showFeature(f.id)) }, h('i', {}, typeOf(f.type).icon), h('span', {}, title(f),
-      h('small', {}, [size(f), me && geo.fmtDist(geo.distance(me, center(f))) + ' away', f.status, typeOf(f.type).check && (lastCheck(f) ? `checked ${day(lastCheck(f).at)}` : 'never checked')].filter(Boolean).join(' · '))))));
+      h('small', {}, [f.private && '🔒', size(f), me && geo.fmtDist(geo.distance(me, center(f))) + ' away', f.status, typeOf(f.type).check && (lastCheck(f) ? `checked ${day(lastCheck(f).at)}` : 'never checked')].filter(Boolean).join(' · '))))));
     if (!l.length) box.append(h('p', { className: 'dim' }, live().length ? 'Nothing matches. Types turned off in Filter are not listed.' : 'Nothing saved yet.'));
   };
   paint(); sheet('My places', q, sort, box);
@@ -676,12 +681,72 @@ function download(parts, name, type) {
   const u = URL.createObjectURL(new Blob(parts, { type })); const a = h('a', { href: u, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000);
 }
 const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
+const photoText = async p => JSON.stringify({ ...p, data: p.data ? await b64(p.data) : undefined });
 async function backup() {
   const photos = await db.all('photos'), started = now(), parts = [`{"app":"land-map","version":1,"made":${JSON.stringify(started)},"types":${JSON.stringify(S.types)},"recorded":${JSON.stringify(S.recorded)},"features":${JSON.stringify([...features.values()])},"parcels":${JSON.stringify(parcelSets)},"photos":[`];
-  for (let i = 0; i < photos.length; i++) { const p = photos[i]; parts.push((i ? ',' : '') + JSON.stringify({ ...p, data: p.data ? await b64(p.data) : undefined })); }
+  for (let i = 0; i < photos.length; i++) parts.push((i ? ',' : '') + await photoText(photos[i]));
   parts.push(']}');
-  download(parts, `land-map-backup-${stamp()}.json`, 'application/json');
-  S.lastBackup = started; await saveS('lastBackup'); toast('Backup saved to Downloads. Copy it to Google Drive or your computer.', 7000);
+  const name = `land-map-backup-PRIVATE-${stamp()}`;
+  download(parts, name + '.json', 'application/json');
+  S.lastBackup = started; await saveS('lastBackup'); showNag();
+  // Chrome will not hand a .json file to other apps, so the copy is named .txt. Merging reads either one.
+  copySheet(new File(parts, name + '.txt', { type: 'text/plain' }));
+}
+const copied = async () => { S.lastCopy = now(); await saveS('lastCopy'); showNag(); closeSheet(); toast('Good. Your backup is in two places.'); };
+function copySheet(file) {
+  const can = file && navigator.canShare?.({ files: [file] });
+  sheet('Now get it off this phone', h('p', {}, 'The backup is in your Downloads folder. If the phone is lost, that copy goes with it.'),
+    can && h('div', { className: 'row' }, btn('Send a copy to Drive or email', async () => {
+      try { await navigator.share({ files: [file], title: 'Land Map private backup' }); } catch (e) { if (e.name === 'AbortError') return; throw new Error('The phone would not send it. Use the Files app instead.'); }
+      await copied();
+    }, 'go')),
+    h('p', {}, can ? 'Or do it yourself: open' : 'Open', ' the Files app, then Downloads. Find the newest file starting with land-map-backup-PRIVATE, and copy it to a private Drive folder or your computer.'),
+    h('div', { className: 'row' }, btn('I copied it', copied), btn('Later', closeSheet)),
+    h('p', { className: 'warn' }, 'This file has everything, including private spots and neighbors\' names. Send it only to yourself. To give places to someone else, use More, then Share places.'));
+}
+// ---------- Backup reminder: a bar that stays until it is dealt with ----------
+const changed = () => [...features.values()].filter(f => !S.lastBackup || f.updated > S.lastBackup).length;
+const DAY = 864e5;
+function showNag() {
+  const n = changed(), age = S.lastBackup ? (Date.now() - new Date(S.lastBackup)) / DAY : Infinity;
+  const due = n > 0 && (n >= 10 || (age >= 7 && (S.lastBackup || live().length >= 3)));
+  const stuck = !due && S.lastBackup && (!S.lastCopy || S.lastCopy < S.lastBackup);
+  const quiet = S.nagLater && Date.now() < new Date(S.nagLater);
+  $('nag').hidden = quiet || !!target || !(due || stuck);
+  if ($('nag').hidden) return;
+  const later = btn('Later', async () => { S.nagLater = new Date(Date.now() + DAY).toISOString(); await saveS('nagLater'); showNag(); }, 'sm');
+  $('nag').replaceChildren(h('div', {}, h('strong', {}, due ? 'Not backed up' : 'Backup is only on this phone'), h('div', { className: 'dim' }, due ? `${n} change${n === 1 ? '' : 's'} ${S.lastBackup ? `since ${day(S.lastBackup)}` : 'and no backup yet'}` : 'Copy it to Drive or a computer')),
+    due ? btn('Back up', backup, 'go sm') : btn('Copy it', () => copySheet(null), 'go sm'), later);
+}
+// ---------- Share places with someone else ----------
+function shareSheet() {
+  const on = new Set(GROUPS.map(g => g.id)), logs = h('input', { type: 'checkbox' }), pics = h('input', { type: 'checkbox' }), list = h('div');
+  const picked = () => live().filter(f => on.has(groupOf(typeOf(f.type)))), out = () => shareable(picked());
+  const paint = () => {
+    const o = out(), held = picked().length - o.length;
+    list.replaceChildren(h('p', {}, h('strong', {}, `${o.length} place${o.length === 1 ? '' : 's'} will be shared.`), held ? ` ${held} private spot${held === 1 ? ' is' : 's are'} left out.` : ''),
+      o.length ? h('details', {}, h('summary', {}, 'See exactly which'), o.map(f => h('div', { className: 'item' }, h('i', {}, typeOf(f.type).icon), h('span', {}, title(f), f.notes && h('small', {}, f.notes))))) : '');
+  };
+  const some = () => { const o = out(); if (!o.length) throw new Error('There is nothing to share.'); return o; };
+  const name = `land-map-to-share-${stamp()}`;
+  const send = async (parts, ext, type) => {
+    const file = new File(parts, `${name}.${ext === 'json' ? 'txt' : ext}`, { type: ext === 'json' ? 'text/plain' : type });
+    if (navigator.canShare?.({ files: [file] })) try { return await navigator.share({ files: [file], title: 'Land Map places' }); } catch (e) { if (e.name === 'AbortError') return; }
+    download(parts, `${name}.${ext}`, type); toast('Saved to Downloads. Send that file from there.', 6000);
+  };
+  paint();
+  sheet('Share places', h('p', {}, 'Makes a file for someone else. Places marked private are always left out, along with their photos and visits. Property lines and neighbors\' names are left out too.'),
+    GROUPS.map(g => check(g.name, true, v => { v ? on.add(g.id) : on.delete(g.id); paint(); }, g.icon)), list,
+    h('h3', {}, 'For someone using Land Map'), h('label', { className: 'c' }, pics, h('span', {}, 'Include photos')), h('label', { className: 'c' }, logs, h('span', {}, 'Include check history and harvest visits')),
+    h('div', { className: 'row' }, btn('Share a Land Map file', async () => {
+      some(); const { photos, ...rest } = sharePackage(picked(), pics.checked ? await db.all('photos') : [], S.types, { logs: logs.checked, photos: pics.checked });
+      const parts = [JSON.stringify(rest).slice(0, -1) + ',"photos":['];
+      for (let i = 0; i < photos.length; i++) parts.push((i ? ',' : '') + await photoText(photos[i]));
+      parts.push(']}'); await send(parts, 'json', 'application/json');
+    }, 'go')),
+    h('h3', {}, 'For onX, Google Earth and other apps'), h('p', { className: 'dim' }, 'Without photos, check history or harvest visits.'),
+    h('div', { className: 'row' }, btn('Share GPX', () => send([toGPX(forSharing(some()), typeName)], 'gpx', 'application/gpx+xml')), btn('Share KML', () => send([toKML(forSharing(some()), typeName)], 'kml', 'application/vnd.google-earth.kml+xml'))),
+    h('p', { className: 'dim' }, 'A shared file cannot be taken back. Marking a place private later does not remove it from files already sent.'));
 }
 // Merge: for each item, the most recently changed copy wins. Check logs are combined.
 async function restore(file) {
@@ -692,11 +757,9 @@ async function restore(file) {
   if (!j.features.every(okShape)) throw new Error('This backup is damaged. Nothing was changed.');
   let n = 0;
   for (const f of j.features) {
-    const mine = features.get(f.id), newer = !mine || f.updated > mine.updated, v = newer ? f : mine;
-    if (!v.deleted && mine && !mine.deleted && !f.deleted)
-      v.checks = [...new Map([...(mine.checks || []), ...(f.checks || [])].map(c => [c.at, c])).values()].sort((a, b) => a.at.localeCompare(b.at));
-    if (newer) n++;
-    if (f.deleted && newer) await db.removeFeature(f.id);
+    const mine = features.get(f.id), v = mergePlace(mine, f);
+    if (v !== mine && (!mine || f.updated > mine.updated)) n++;
+    if (v.deleted && !mine?.deleted) await db.removeFeature(f.id);
     await db.put('features', v); features.set(v.id, v);
   }
   for (const p of j.photos) {
@@ -727,14 +790,14 @@ async function moreSheet() {
   const im = h('input', { type: 'file', hidden: true, onchange: guard(async () => importSheet(readFile(await im.files[0].text()))) });
   sheet('More',
     h('div', { className: 'row' }, btn('Offline maps', offlineSheet), btn('Property lines', parcelsSheet)), h('div', { className: 'row' }, btn('Survey boundary', surveySheet), btn('Posted signs', signsSheet)), h('div', { className: 'row' }, btn('Pin and area types', typesSheet)),
-    h('h3', {}, 'Backup'), h('p', { className: needsBackup() ? 'warn' : 'dim' }, S.lastBackup ? `Last backup: ${when(S.lastBackup)}.` : 'No backup has been made on this device.', needsBackup() ? ' You have changes that are not backed up.' : ''),
+    h('h3', {}, 'Backup'), h('p', { className: needsBackup() ? 'warn' : 'dim' }, S.lastBackup ? `Last backup: ${when(S.lastBackup)}.` : 'No backup has been made on this device.', S.lastBackup && (!S.lastCopy || S.lastCopy < S.lastBackup) ? ' It has not been copied off this phone.' : '', needsBackup() ? ' You have changes that are not backed up.' : ''),
     h('p', { className: 'dim' }, 'Your places and photos exist only on this device. Clearing Chrome data or losing the phone erases them. Keep a backup somewhere else.'), rf, im,
-    h('div', { className: 'row' }, btn('Back up everything', async () => { await backup(); moreSheet(); }, 'go')), h('div', { className: 'row' }, btn('Merge a backup from another device', () => rf.click())),
-    h('h3', {}, 'Use with other apps'), h('p', { className: 'dim' }, 'These files leave out photos. The backup includes them.'),
-    h('div', { className: 'row' }, btn('Export GPX', () => download([toGPX(live(), typeName)], `land-map-${stamp()}.gpx`, 'application/gpx+xml')), btn('Export KML', () => download([toKML(live(), typeName)], `land-map-${stamp()}.kml`, 'application/vnd.google-earth.kml+xml')), btn('Import GPX or KML', () => im.click())),
+    h('div', { className: 'row' }, btn('Back up everything', backup, 'go')), h('div', { className: 'row' }, btn('Merge a backup or shared file', () => rf.click())),
+    h('h3', {}, 'Share and import'), h('p', { className: 'dim' }, 'Sharing leaves out every place marked private.'),
+    h('div', { className: 'row' }, btn('Share places', shareSheet), btn('Import GPX or KML', () => im.click())),
     h('h3', {}, 'Storage'), h('p', { className: 'dim' }, `Using about ${Math.round((e.usage || 0) / 1e6)} MB. `, kept ? 'Android will not clear it automatically.' : 'Android may clear it if space runs low. Installing the app from the Chrome menu helps.'));
 }
-const needsBackup = () => [...features.values()].some(f => !S.lastBackup || f.updated > S.lastBackup);
+const needsBackup = () => changed() > 0;
 function typesSheet() {
   const name = h('input', { maxLength: 40, placeholder: 'For example, Beehive' }), icon = h('input', { maxLength: 8, placeholder: 'One emoji, such as 🐝' }), color = h('input', { type: 'color', value: '#00695c' }), chk = h('input', { type: 'checkbox' });
   const pickGroup = v => { const e = h('select', { ariaLabel: 'Group' }, GROUPS.map(g => h('option', { value: g.id }, `${g.icon} ${g.name}`))); e.value = v; return e; }, group = pickGroup('land');
@@ -753,8 +816,7 @@ guard(async () => {
   drawBase(); drawShade(); drawParcels(); drawFeatures(); startGPS();
   const rec = recordingText();
   if (rec && rec.left <= 30) toast(rec.text, 9000);
-  const old = !S.lastBackup || Date.now() - new Date(S.lastBackup) > 14 * 864e5;
-  if (!(rec && rec.left <= 30) && live().length > 4 && old && needsBackup()) toast('It has been a while since your last backup. See More.', 6000);
+  showNag();
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator) {
     if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => toast('Land Map was updated. Close and reopen it to use the new version.', 9000));
