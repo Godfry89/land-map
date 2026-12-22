@@ -3,7 +3,8 @@
 // its visits, or a custom type that only private places use.
 
 // Only these details are copied. Anything new added to the app stays out until listed here.
-const BASICS = ['id', 'kind', 'type', 'name', 'notes', 'species', 'status', 'coords', 'acc', 'how', 'created', 'updated'];
+const BASICS = ['id', 'kind', 'type', 'name', 'notes', 'species', 'status', 'coords', 'acc', 'how', 'created', 'updated', 'habitat', 'reason', 'restUntil'];
+// How a plant was identified (idBy) is left out on purpose: whoever gets the file sees it as unconfirmed.
 const LOGS = ['checks', 'log'];
 export const shareable = features => features.filter(f => !f.deleted && !f.private);
 export function forSharing(features, { logs = false } = {}) {

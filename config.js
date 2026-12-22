@@ -32,6 +32,7 @@ export const TYPES = [
   { id: 'berry', group: 'foraging', name: 'Berries and wild fruit', icon: '🍓', color: '#c2185b', kinds: ['point', 'area'] },
   { id: 'nut', group: 'foraging', name: 'Wild nuts', icon: '🌰', color: '#5d4037', kinds: ['point', 'area'] },
   { id: 'greens', group: 'foraging', name: 'Wild greens and herbs', icon: '🌿', color: '#388e3c', kinds: ['point', 'area'] },
+  { id: 'avoid', group: 'foraging', name: 'Avoid: do not forage', icon: '🚫', color: '#d50000', kinds: ['point', 'line', 'area'] },
   { id: 'hazard', group: 'land', name: 'Hazard', icon: '⚠️', color: '#fbc02d', kinds: ['point', 'area'] },
   { id: 'other', group: 'land', name: 'Other', icon: '📍', color: '#5e35b1', kinds: ['point', 'line', 'area'] }
 ];
@@ -42,7 +43,8 @@ export const DRAW = [
   { type: 'water', kind: 'line', text: 'Stream' },
   { type: 'pasture', kind: 'area', text: 'Pasture' },
   { type: 'foodplot', kind: 'area', text: 'Food plot' },
-  { type: 'trees', kind: 'area', text: 'Tree planting' }
+  { type: 'trees', kind: 'area', text: 'Tree planting' },
+  { type: 'avoid', kind: 'area', text: 'Avoid zone (do not forage)' }
 ];
 export const SPECIES = ['Black locust', 'Apple', 'Pear', 'Peach', 'Pecan', 'Walnut', 'Chestnut', 'Oak', 'Redwood'];
 export const STATUSES = ['Planned', 'In place', 'Needs work', 'Missing', 'Removed'];

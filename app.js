@@ -1,5 +1,7 @@
 import * as geo from './geo.js';
 import * as db from './db.js';
+import { SEASONS, seasonStatus } from './seasons.js';
+import { TREES, SLOPES, FACING, WETNESS, REASONS, visits, resting, readyNow, zonesAt } from './forage.js';
 import { shareable, forSharing, sharePackage, mergePlace } from './share.js';
 import { toGPX, toKML, readFile, fetchParcels } from './files.js';
 import { GROUPS, TYPES, DRAW, SPECIES, STATUSES } from './config.js';
@@ -40,7 +42,7 @@ function guard(fn) {
 }
 
 // ---------- State ----------
-const S = { map: MAPS[0].id, names: true, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, recorded: '', state: '' };
+const S = { map: MAPS[0].id, names: true, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, orangeDay: '', recorded: '', state: '' };
 let features = new Map(), parcelSets = [], fix = null, follow = false, target = null, heading = null;
 const saveS = k => db.put('settings', S[k], k);
 const types = () => [...TYPES, ...S.types];
@@ -97,7 +99,7 @@ async function chooseState(st) {
 }
 function pinIcon(f) {
   const t = typeOf(f.type);
-  const el = h('div', { className: 'pin' + (['Planned', 'Missing', 'Removed'].includes(f.status) ? ' off' : '') }, h('span', {}, t.icon));
+  const el = h('div', { className: 'pin' + (['Planned', 'Missing', 'Removed'].includes(f.status) ? ' off' : '') + (resting(f, today()) ? ' rest' : '') }, h('span', {}, t.icon));
   el.style.background = t.color;
   return L.divIcon({ className: '', html: el, iconSize: [34, 34], iconAnchor: [17, 41], tooltipAnchor: [14, -24] });
 }
@@ -270,7 +272,9 @@ function averageSheet(done) {
 
 // ---------- Create and edit ----------
 async function store(f) { f.updated = now(); await db.put('features', f); features.set(f.id, f); drawFeatures(); showNag(); }
-const isForage = t => groupOf(t) === 'foraging';
+// A foraging spot is any foraging type except an avoid zone.
+const isSpot = t => groupOf(t) === 'foraging' && t.id !== 'avoid';
+const dayOf = d => day(d + 'T12:00'); // midday, so the time zone cannot shift the date
 function editFeature(d) {
   const old = d.id ? d : null, f = { type: '', name: '', notes: '', species: '', status: '', ...d };
   const name = h('input', { value: f.name, maxLength: 120, placeholder: 'Optional' }), notes = h('textarea', { value: f.notes });
@@ -279,30 +283,104 @@ function editFeature(d) {
   const sp = h('div', {}, field('Kind of tree', species), h('datalist', { id: 'sp' }, SPECIES.map(s => h('option', { value: s }))));
   // Foraging spots start out private. Once the person touches the box, their choice stands.
   const priv = h('input', { type: 'checkbox', checked: !!f.private, onchange: () => touched = true }); let touched = !!old;
+  const pickOne = (list, v) => { const e = h('select', {}, h('option', { value: '' }, 'Not set'), list.map(s => h('option', { value: s }, s))); e.value = v || ''; return e; };
+  const hab = f.habitat || {}, trees = new Set(hab.trees), reason = pickOne(REASONS, f.reason), slope = pickOne(SLOPES, hab.slope), facing = pickOne(FACING, hab.facing), wet = pickOne(WETNESS, hab.wet);
+  const chip = t => { const e = h('button', { type: 'button', className: trees.has(t) ? 'on' : '', ariaPressed: String(trees.has(t)), onclick: () => { trees.has(t) ? trees.delete(t) : trees.add(t); e.className = trees.has(t) ? 'on' : ''; e.ariaPressed = String(trees.has(t)); } }, t); return e; };
+  const habBox = h('div', {}, h('h3', {}, 'Habitat (optional)'), h('p', { className: 'dim' }, 'Trees nearby'), h('div', { className: 'chips' }, TREES.map(chip)), field('Slope', slope), field('Slope faces', facing), field('Wetness', wet));
+  const why = field('Why avoid it', reason), stat = field('Status', status);
   const grid = h('div', { className: 'types' });
   const paint = () => {
     const fits = types().filter(t => t.kinds.includes(f.kind) || t.id === f.type);
     grid.replaceChildren(...GROUPS.flatMap(g => {
       const l = fits.filter(t => groupOf(t) === g.id);
       return l.length ? [h('h3', {}, g.name), ...l.map(t =>
-        h('button', { type: 'button', className: t.id === f.type ? 'on' : '', onclick: () => { f.type = t.id; if (!touched) priv.checked = isForage(t); paint(); } }, h('i', {}, t.icon), t.name))] : [];
+        h('button', { type: 'button', className: t.id === f.type ? 'on' : '', onclick: () => { f.type = t.id; if (!touched) priv.checked = isSpot(t); paint(); } }, h('i', {}, t.icon), t.name))] : [];
     }));
-    sp.hidden = !typeOf(f.type).species;
+    const t = typeOf(f.type), spot = !!f.type && isSpot(t); sp.hidden = !t.species; habBox.hidden = !spot; why.hidden = f.type !== 'avoid'; stat.hidden = spot || f.type === 'avoid';
   };
   paint();
   sheet(old ? 'Edit' : f.kind === 'point' ? 'New pin' : f.kind === 'line' ? 'Save this line' : 'Save this area',
     size(f) && h('p', {}, h('strong', {}, size(f))), f.acc ? h('p', { className: 'dim' }, `Accurate to about ${Math.round(f.acc / geo.FT)} ft`) : null,
-    grid, field('Name', name), sp, field('Status', status), field('Notes', notes), h('label', { className: 'c' }, priv, h('span', {}, '🔒 Private spot: leave out of files I share')),
+    grid, field('Name', name), sp, why, stat, habBox, field('Notes', notes), h('label', { className: 'c' }, priv, h('span', {}, '🔒 Private spot: leave out of files I share')),
     h('div', { className: 'row' }, btn('Cancel', closeSheet), btn('Save', async () => {
       if (!f.type) return toast('Choose a type first');
       const latest = old ? features.get(f.id) : null;
       const v = { ...f, ...latest, type: f.type, id: f.id || uid(), created: f.created || now(), checks: latest?.checks || f.checks || [],
         name: name.value.trim(), notes: notes.value.trim(), species: typeOf(f.type).species ? species.value.trim() : '', status: status.value, private: priv.checked };
+      if (isSpot(typeOf(v.type))) v.habitat = { trees: TREES.filter(t => trees.has(t)), slope: slope.value, facing: facing.value, wet: wet.value };
+      if (v.type === 'avoid') v.reason = reason.value;
+      if (latest && latest.type !== v.type) v.idBy = null; // a different plant needs identifying again
       await store(v);
       if (S.hidden.includes(v.type)) { S.hidden = S.hidden.filter(t => t !== v.type); await saveS('hidden'); drawFeatures(); }
       toast('Saved'); showFeature(v.id);
     }, 'go')));
 }
+// ---------- Foraging spots ----------
+const habitatText = f => { const x = f.habitat || {}; return [x.trees?.length && `Near ${x.trees.join(', ').toLowerCase()}`, x.slope, x.facing && `faces ${x.facing.toLowerCase()}`, x.wet].filter(Boolean).join(' · '); };
+const idText = f => f.idBy ? `Identified by: ${f.idBy.how} (${day(f.idBy.at)})` : '❓ Unconfirmed: nobody has recorded how this was identified';
+function identifySheet(f) {
+  const how = h('input', { maxLength: 200, value: f.idBy?.how || '', placeholder: 'For example, field guide and spore print, or a person who knows it' });
+  const save = async v => { await store({ ...features.get(f.id), idBy: v }); showFeature(f.id); };
+  sheet('How was it identified?', field('Who or what identified it', how), h('p', { className: 'warn' }, 'This is only your own record. Land Map does not check it, and it never says whether anything is safe to eat.'),
+    h('div', { className: 'row' }, btn('Cancel', () => showFeature(f.id)), btn('Save', () => { if (!how.value.trim()) throw new Error('Write how it was identified, or press Cancel.'); return save({ at: now(), how: how.value.trim() }); }, 'go')),
+    f.idBy && h('div', { className: 'row' }, btn('Change back to unconfirmed', () => save(null))));
+}
+function harvestSheet(f) {
+  const date = h('input', { type: 'date', value: today(), max: today() }), amount = h('input', { maxLength: 80, placeholder: 'For example, 2 quarts' }), note = h('textarea'), pics = h('input', { type: 'file', accept: 'image/*', multiple: true });
+  sheet('Log a harvest', h('p', {}, title(f)), field('Date', date), field('Amount', amount), field('Notes', note), field('Photos (optional)', pics),
+    h('div', { className: 'row' }, btn('Cancel', () => showFeature(f.id)), btn('Save harvest', async () => {
+      if (!date.value || date.value > today()) throw new Error('Choose a date that is not in the future.');
+      const e = { id: uid(), date: date.value, amount: amount.value.trim(), note: note.value.trim() }, shots = [];
+      for (const x of pics.files) shots.push(await shrink(x));
+      for (const x of shots) await db.put('photos', { id: uid(), featureId: f.id, logId: e.id, at: now(), ...x });
+      const v = features.get(f.id); await store({ ...v, log: [...(v.log || []), e] }); toast('Harvest saved'); showFeature(f.id);
+    }, 'go')));
+}
+function removeVisit(f, e) {
+  confirmSheet('Remove this harvest?', `${dayOf(e.date)} and any photos added with it will be removed.`, 'Remove', async () => {
+    for (const p of await db.photosOf(f.id)) if (p.logId === e.id) await db.put('photos', { id: p.id, featureId: f.id, at: now(), deleted: true });
+    const v = features.get(f.id); await store({ ...v, log: v.log.map(x => x.id === e.id ? { id: x.id, date: x.date, removed: true } : x) }); showFeature(f.id);
+  }, () => showFeature(f.id));
+}
+function spotParts(f, photos) {
+  const until = h('input', { type: 'date', value: f.restUntil || '', ariaLabel: 'Do not pick again until' }), l = visits(f), zones = zonesAt(center(f), live());
+  const rest = async v => { await store({ ...features.get(f.id), restUntil: v }); toast(v ? 'Rest date saved' : 'Rest date cleared'); showFeature(f.id); };
+  return [zones.length > 0 && h('p', { className: 'box' }, h('strong', {}, '🚫 Inside an avoid zone: '), zones.map(z => z.reason || title(z)).join(', ')),
+    resting(f, today()) && h('p', { className: 'box' }, h('strong', {}, `Resting. Do not pick until ${dayOf(f.restUntil)}.`)),
+    h('p', { className: f.idBy ? '' : 'warn' }, idText(f)), habitatText(f) && h('p', {}, habitatText(f)),
+    h('div', { className: 'row' }, btn('Log a harvest', () => harvestSheet(f), 'go'), btn(f.idBy ? 'Change identification' : 'Record identification', () => identifySheet(f))),
+    h('h3', {}, 'Harvest log'), l.length ? l.map(e => { const n = photos.filter(p => p.logId === e.id).length; return h('div', { className: 'item' }, h('span', {}, [dayOf(e.date), e.amount].filter(Boolean).join(': '), (e.note || n > 0) && h('small', {}, [e.note, n > 0 && `${n} photo${n === 1 ? '' : 's'}`].filter(Boolean).join(' · '))), btn('Remove', () => removeVisit(f, e), 'bad')); }) : h('p', { className: 'dim' }, 'Nothing logged yet.'),
+    h('h3', {}, 'Let it rest'), field('Do not pick again until', until), h('div', { className: 'row' }, btn('Save rest date', () => { if (!until.value) throw new Error('Choose a date first.'); return rest(until.value); }), f.restUntil && btn('Clear', () => rest('')))];
+}
+function readySheet() {
+  const l = readyNow(live().filter(f => isSpot(typeOf(f.type))), today());
+  sheet('Ready about now', h('p', { className: 'dim' }, 'Spots where you logged a harvest within two weeks of today\'s date in a past year. Weather shifts the timing, so treat it as a reason to go look.'),
+    l.map(({ f, hits, resting: r }) => h('button', { className: 'item', onclick: guard(() => showFeature(f.id)) }, h('i', {}, typeOf(f.type).icon), h('span', {}, title(f), r && h('small', {}, h('strong', {}, `Resting until ${dayOf(f.restUntil)}`)), h('small', {}, hits.map(e => [dayOf(e.date), e.amount].filter(Boolean).join(': ')).join(' · ')), !f.idBy && h('small', {}, 'Unconfirmed')))),
+    !l.length && h('p', {}, 'Nothing yet. Log your harvests, including past years you remember, and spots will show up here at the right time of year.'), h('div', { className: 'row' }, btn('Back to list', listSheet)));
+}
+// ---------- Hunting seasons ----------
+// The state being used: the one chosen in Filter, else where the phone is, else where the map is.
+const here = () => S.state || (stale() ? stateAt(map.getCenter().lat, map.getCenter().lng) : stateAt(fix.lat, fix.lon)) || '';
+function seasonsSheet() {
+  const mine = here(), order = Object.keys(SEASONS).filter(k => !S.state || k === S.state).sort((a, b) => (b === mine) - (a === mine));
+  const rows = (l, text) => l.map(r => h('div', { className: 'item' }, h('span', {}, r.name, h('small', {}, text(r)), r.note && h('small', {}, r.note))));
+  sheet('Hunting seasons', h('p', { className: 'box' }, h('strong', {}, '🦺 Wear bright orange in the woods whenever any hunting is open, '), 'even if you are only foraging. Put it on your dog too.'),
+    order.map(k => {
+      const s = SEASONS[k], x = seasonStatus(k, today());
+      return [h('h3', {}, s.name), x.when === 'old' ? h('p', { className: 'warn' }, `These dates ended ${dayOf(s.to)} and are out of date, so they are not shown. Use the state's page below.`)
+        : x.when === 'early' ? h('p', { className: 'warn' }, `This list starts ${dayOf(s.from)}. Some seasons are open before then. Use the state's page below.`)
+          : [h('p', {}, h('strong', {}, 'Open today')), x.open.length ? rows(x.open, r => `Until ${dayOf(r.to)}`) : h('p', {}, 'Nothing on this list. Other hunting may still be open.'),
+            x.next.length > 0 && h('details', {}, h('summary', {}, 'Coming up'), rows(x.next, r => `${dayOf(r.from)} to ${dayOf(r.to)}`))],
+      h('p', { className: 'dim' }, `Covers ${dayOf(s.from)} to ${dayOf(s.to)}. Copied ${dayOf(s.checked)} from the ${s.source}. ${s.missing} Dates can differ by area and can change. `, h('a', { href: s.url, target: '_blank', rel: 'noopener' }, 'Open the state\'s page'))];
+    }), h('p', { className: 'warn' }, 'This is a safety reminder, not a rule book. Do not use it to decide whether you may hunt.'));
+}
+// Once a day, when a deer, bear or turkey season is open where the phone is.
+async function orangeReminder() {
+  const st = here(); if (!st || S.orangeDay === today()) return;
+  const r = seasonStatus(st, today()).open.filter(x => x.main); if (!r.length) return;
+  S.orangeDay = today(); await saveS('orangeDay'); toast(`🦺 Wear orange in the woods. Open now in ${SEASONS[st].name}: ${r.map(x => x.name).join('; ')}.`, 9000);
+}
+
 async function showFeature(id) {
   const f = features.get(id); if (!f || f.deleted) return closeSheet();
   const t = typeOf(f.type), c = center(f), photos = (await db.photosOf(id)).filter(p => !p.deleted).sort((a, b) => b.at.localeCompare(a.at)), urls = [];
@@ -313,7 +391,7 @@ async function showFeature(id) {
   }) });
   const info = [f.private && '🔒 Private', t.name, f.species, f.status].filter(Boolean).join(' · ');
   sheet(`${t.icon} ${title(f)}`, h('p', {}, info), size(f) && h('p', {}, h('strong', {}, size(f)), f.kind === 'area' ? ` · ${geo.fmtDist(geo.pathLength(f.coords, true))} around` : ''),
-    f.notes && h('p', {}, f.notes),
+    f.reason && h('p', {}, f.reason), f.notes && h('p', {}, f.notes),
     h('p', { className: 'dim' }, `${c[0].toFixed(6)}, ${c[1].toFixed(6)}`, f.acc ? ` · accurate to about ${Math.round(f.acc / geo.FT)} ft` : '', f.how ? ` · ${f.how}` : '', h('br'), `Added ${when(f.created)}`),
     h('div', { className: 'row' }, btn('Take me there', () => navigateTo(f), 'go'), btn('Show on map', () => { closeSheet(); setFollow(false); f.kind === 'point' ? map.setView(c, Math.max(17, map.getZoom())) : map.fitBounds(f.coords, { padding: [30, 60] }); })),
     h('div', { className: 'row' }, btn('Edit details', () => editFeature(f)), btn(f.kind === 'point' ? 'Move' : 'Edit shape', () => f.kind === 'point' ? movePin(f) : startDraw(f)), btn('Delete', () =>
@@ -321,11 +399,12 @@ async function showFeature(id) {
         const gone = { id, deleted: true, updated: now() };
         await db.removeFeature(id); await db.put('features', gone); features.set(id, gone); if (target) { target = null; updateNav(); drawMe(); } drawFeatures(); closeSheet(); toast('Deleted');
       }, () => showFeature(id)), 'bad')),
+    isSpot(t) && spotParts(f, photos),
     h('h3', {}, 'Photos'), file, h('div', { className: 'row' }, btn('Add photo', () => file.click())),
     h('div', { className: 'photos' }, photos.map(p => {
       const u = URL.createObjectURL(new Blob([p.data], { type: 'image/jpeg' })); urls.push(u);
       const img = h('img', { src: u, alt: `Photo from ${when(p.at)}`, onclick: () => img.classList.toggle('big') });
-      return h('figure', {}, img, h('figcaption', {}, p.taken && Math.abs(new Date(p.at) - new Date(p.taken)) > 3600000 ? `File dated ${when(p.taken)}, added ${day(p.at)}` : when(p.at), ' ', btn('Remove', () =>
+      return h('figure', {}, img, h('figcaption', {}, p.logId && `Harvest ${dayOf(f.log?.find(e => e.id === p.logId)?.date || today())}. `, p.taken && Math.abs(new Date(p.at) - new Date(p.taken)) > 3600000 ? `File dated ${when(p.taken)}, added ${day(p.at)}` : when(p.at), ' ', btn('Remove', () =>
         confirmSheet('Remove this photo?', 'It will be removed from this app.', 'Remove', async () => { await db.put('photos', { id: p.id, featureId: id, at: now(), deleted: true }); await store(features.get(id)); showFeature(id); }, () => showFeature(id)), 'bad')));
     })),
     (t.check || f.checks?.length > 0) && [h('h3', {}, 'Check history'), checkForm(f), f.checks?.length ? h('table', {}, [...f.checks].reverse().map(k => h('tr', {}, h('td', {}, when(k.at)), h('td', {}, [k.status, k.note].filter(Boolean).join(': ') || 'Checked', k.away ? h('div', { className: 'dim' }, `Logged ${geo.fmtDist(k.away)} from the pin`) : '')))) : h('p', { className: 'dim' }, 'Never checked')]);
@@ -420,15 +499,15 @@ function listSheet() {
   const sort = h('select', { ariaLabel: 'Sort', onchange: () => { listSort = sort.value; paint(); } }, h('option', { value: 'near' }, 'Nearest first'), h('option', { value: 'new' }, 'Newest first'), h('option', { value: 'check' }, 'Longest since checked')); sort.value = listSort;
   const paint = () => {
     const me = fix && [fix.lat, fix.lon], s = listText.toLowerCase();
-    let l = live().filter(f => !S.hidden.includes(f.type) && [title(f), f.notes, f.species, f.status, typeName(f.type)].join(' ').toLowerCase().includes(s));
+    let l = live().filter(f => !S.hidden.includes(f.type) && [title(f), f.notes, habitatText(f), f.reason, f.species, f.status, typeName(f.type)].join(' ').toLowerCase().includes(s));
     if (listSort === 'check') l = l.filter(f => typeOf(f.type).check).sort((a, b) => (lastCheck(a)?.at || '').localeCompare(lastCheck(b)?.at || ''));
     else if (listSort === 'near' && me) l.sort((a, b) => geo.distance(me, center(a)) - geo.distance(me, center(b)));
     else l.sort((a, b) => b.created.localeCompare(a.created));
     box.replaceChildren(...l.map(f => h('button', { className: 'item', onclick: guard(() => showFeature(f.id)) }, h('i', {}, typeOf(f.type).icon), h('span', {}, title(f),
-      h('small', {}, [f.private && '🔒', size(f), me && geo.fmtDist(geo.distance(me, center(f))) + ' away', f.status, typeOf(f.type).check && (lastCheck(f) ? `checked ${day(lastCheck(f).at)}` : 'never checked')].filter(Boolean).join(' · '))))));
+      h('small', {}, [f.private && '🔒', resting(f, today()) && `resting until ${dayOf(f.restUntil)}`, isSpot(typeOf(f.type)) && !f.idBy && 'unconfirmed', size(f), me && geo.fmtDist(geo.distance(me, center(f))) + ' away', f.status, typeOf(f.type).check && (lastCheck(f) ? `checked ${day(lastCheck(f).at)}` : 'never checked')].filter(Boolean).join(' · '))))));
     if (!l.length) box.append(h('p', { className: 'dim' }, live().length ? 'Nothing matches. Types turned off in Filter are not listed.' : 'Nothing saved yet.'));
   };
-  paint(); sheet('My places', q, sort, box);
+  paint(); sheet('My places', live().some(f => isSpot(typeOf(f.type))) && h('div', { className: 'row' }, btn('🧺 Ready about now', readySheet)), q, sort, box);
 }
 
 // ---------- Filter ----------
@@ -728,6 +807,8 @@ function shareSheet() {
       o.length ? h('details', {}, h('summary', {}, 'See exactly which'), o.map(f => h('div', { className: 'item' }, h('i', {}, typeOf(f.type).icon), h('span', {}, title(f), f.notes && h('small', {}, f.notes))))) : '');
   };
   const some = () => { const o = out(); if (!o.length) throw new Error('There is nothing to share.'); return o; };
+  // Other apps have no place for these, so they go in the notes.
+  const flat = () => forSharing(some()).map(f => ({ ...f, notes: [f.notes, f.type === 'avoid' && `Avoid: do not forage. ${f.reason || ''}`.trim(), isSpot(typeOf(f.type)) && 'Identification unconfirmed. Check it yourself.', f.restUntil > today() && `Resting until ${f.restUntil}.`].filter(Boolean).join(' ') }));
   const name = `land-map-to-share-${stamp()}`;
   const send = async (parts, ext, type) => {
     const file = new File(parts, `${name}.${ext === 'json' ? 'txt' : ext}`, { type: ext === 'json' ? 'text/plain' : type });
@@ -745,7 +826,7 @@ function shareSheet() {
       parts.push(']}'); await send(parts, 'json', 'application/json');
     }, 'go')),
     h('h3', {}, 'For onX, Google Earth and other apps'), h('p', { className: 'dim' }, 'Without photos, check history or harvest visits.'),
-    h('div', { className: 'row' }, btn('Share GPX', () => send([toGPX(forSharing(some()), typeName)], 'gpx', 'application/gpx+xml')), btn('Share KML', () => send([toKML(forSharing(some()), typeName)], 'kml', 'application/vnd.google-earth.kml+xml'))),
+    h('div', { className: 'row' }, btn('Share GPX', () => send([toGPX(flat(), typeName)], 'gpx', 'application/gpx+xml')), btn('Share KML', () => send([toKML(flat(), typeName)], 'kml', 'application/vnd.google-earth.kml+xml'))),
     h('p', { className: 'dim' }, 'A shared file cannot be taken back. Marking a place private later does not remove it from files already sent.'));
 }
 // Merge: for each item, the most recently changed copy wins. Check logs are combined.
@@ -789,7 +870,7 @@ async function moreSheet() {
   const rf = h('input', { type: 'file', hidden: true, onchange: guard(async () => { await restore(rf.files[0]); moreSheet(); }) });
   const im = h('input', { type: 'file', hidden: true, onchange: guard(async () => importSheet(readFile(await im.files[0].text()))) });
   sheet('More',
-    h('div', { className: 'row' }, btn('Offline maps', offlineSheet), btn('Property lines', parcelsSheet)), h('div', { className: 'row' }, btn('Survey boundary', surveySheet), btn('Posted signs', signsSheet)), h('div', { className: 'row' }, btn('Pin and area types', typesSheet)),
+    h('div', { className: 'row' }, btn('Offline maps', offlineSheet), btn('Property lines', parcelsSheet)), h('div', { className: 'row' }, btn('Survey boundary', surveySheet), btn('Posted signs', signsSheet)), h('div', { className: 'row' }, btn('Hunting seasons', seasonsSheet), btn('Pin and area types', typesSheet)),
     h('h3', {}, 'Backup'), h('p', { className: needsBackup() ? 'warn' : 'dim' }, S.lastBackup ? `Last backup: ${when(S.lastBackup)}.` : 'No backup has been made on this device.', S.lastBackup && (!S.lastCopy || S.lastCopy < S.lastBackup) ? ' It has not been copied off this phone.' : '', needsBackup() ? ' You have changes that are not backed up.' : ''),
     h('p', { className: 'dim' }, 'Your places and photos exist only on this device. Clearing Chrome data or losing the phone erases them. Keep a backup somewhere else.'), rf, im,
     h('div', { className: 'row' }, btn('Back up everything', backup, 'go')), h('div', { className: 'row' }, btn('Merge a backup or shared file', () => rf.click())),
@@ -823,4 +904,5 @@ guard(async () => {
     await navigator.serviceWorker.register('sw.js');
   }
   document.body.dataset.ready = '1';
+  if (!(rec && rec.left <= 30)) await orangeReminder();
 })();
