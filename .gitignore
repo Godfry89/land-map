@@ -1,0 +1,8 @@
+# Never publish personal data
+*backup*.json
+*starter*.json
+*.gpx
+*.kml
+*.geojson
+*.jpg
+*.jpeg
