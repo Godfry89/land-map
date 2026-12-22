@@ -321,7 +321,7 @@ const idText = f => f.idBy ? `Identified by: ${f.idBy.how} (${day(f.idBy.at)})` 
 function identifySheet(f) {
   const how = h('input', { maxLength: 200, value: f.idBy?.how || '', placeholder: 'For example, field guide and spore print, or a person who knows it' });
   const save = async v => { await store({ ...features.get(f.id), idBy: v }); showFeature(f.id); };
-  sheet('How was it identified?', field('Who or what identified it', how), h('p', { className: 'warn' }, 'This is only your own record. Land Map does not check it, and it never says whether anything is safe to eat.'),
+  sheet('How was it identified?', field('Who or what identified it', how), h('p', { className: 'warn' }, 'This is only your own record. Into the Woods does not check it, and it never says whether anything is safe to eat.'),
     h('div', { className: 'row' }, btn('Cancel', () => showFeature(f.id)), btn('Save', () => { if (!how.value.trim()) throw new Error('Write how it was identified, or press Cancel.'); return save({ at: now(), how: how.value.trim() }); }, 'go')),
     f.idBy && h('div', { className: 'row' }, btn('Change back to unconfirmed', () => save(null))));
 }
@@ -765,7 +765,7 @@ async function backup() {
   const photos = await db.all('photos'), started = now(), parts = [`{"app":"land-map","version":1,"made":${JSON.stringify(started)},"types":${JSON.stringify(S.types)},"recorded":${JSON.stringify(S.recorded)},"features":${JSON.stringify([...features.values()])},"parcels":${JSON.stringify(parcelSets)},"photos":[`];
   for (let i = 0; i < photos.length; i++) parts.push((i ? ',' : '') + await photoText(photos[i]));
   parts.push(']}');
-  const name = `land-map-backup-PRIVATE-${stamp()}`;
+  const name = `into-the-woods-backup-PRIVATE-${stamp()}`;
   download(parts, name + '.json', 'application/json');
   S.lastBackup = started; await saveS('lastBackup'); showNag();
   // Chrome will not hand a .json file to other apps, so the copy is named .txt. Merging reads either one.
@@ -776,10 +776,10 @@ function copySheet(file) {
   const can = file && navigator.canShare?.({ files: [file] });
   sheet('Now get it off this phone', h('p', {}, 'The backup is in your Downloads folder. If the phone is lost, that copy goes with it.'),
     can && h('div', { className: 'row' }, btn('Send a copy to Drive or email', async () => {
-      try { await navigator.share({ files: [file], title: 'Land Map private backup' }); } catch (e) { if (e.name === 'AbortError') return; throw new Error('The phone would not send it. Use the Files app instead.'); }
+      try { await navigator.share({ files: [file], title: 'Into the Woods private backup' }); } catch (e) { if (e.name === 'AbortError') return; throw new Error('The phone would not send it. Use the Files app instead.'); }
       await copied();
     }, 'go')),
-    h('p', {}, can ? 'Or do it yourself: open' : 'Open', ' the Files app, then Downloads. Find the newest file starting with land-map-backup-PRIVATE, and copy it to a private Drive folder or your computer.'),
+    h('p', {}, can ? 'Or do it yourself: open' : 'Open', ' the Files app, then Downloads. Find the newest file starting with into-the-woods-backup-PRIVATE, and copy it to a private Drive folder or your computer.'),
     h('div', { className: 'row' }, btn('I copied it', copied), btn('Later', closeSheet)),
     h('p', { className: 'warn' }, 'This file has everything, including private spots and neighbors\' names. Send it only to yourself. To give places to someone else, use More, then Share places.'));
 }
@@ -809,17 +809,17 @@ function shareSheet() {
   const some = () => { const o = out(); if (!o.length) throw new Error('There is nothing to share.'); return o; };
   // Other apps have no place for these, so they go in the notes.
   const flat = () => forSharing(some()).map(f => ({ ...f, notes: [f.notes, f.type === 'avoid' && `Avoid: do not forage. ${f.reason || ''}`.trim(), isSpot(typeOf(f.type)) && 'Identification unconfirmed. Check it yourself.', f.restUntil > today() && `Resting until ${f.restUntil}.`].filter(Boolean).join(' ') }));
-  const name = `land-map-to-share-${stamp()}`;
+  const name = `into-the-woods-to-share-${stamp()}`;
   const send = async (parts, ext, type) => {
     const file = new File(parts, `${name}.${ext === 'json' ? 'txt' : ext}`, { type: ext === 'json' ? 'text/plain' : type });
-    if (navigator.canShare?.({ files: [file] })) try { return await navigator.share({ files: [file], title: 'Land Map places' }); } catch (e) { if (e.name === 'AbortError') return; }
+    if (navigator.canShare?.({ files: [file] })) try { return await navigator.share({ files: [file], title: 'Into the Woods places' }); } catch (e) { if (e.name === 'AbortError') return; }
     download(parts, `${name}.${ext}`, type); toast('Saved to Downloads. Send that file from there.', 6000);
   };
   paint();
   sheet('Share places', h('p', {}, 'Makes a file for someone else. Places marked private are always left out, along with their photos and visits. Property lines and neighbors\' names are left out too.'),
     GROUPS.map(g => check(g.name, true, v => { v ? on.add(g.id) : on.delete(g.id); paint(); }, g.icon)), list,
-    h('h3', {}, 'For someone using Land Map'), h('label', { className: 'c' }, pics, h('span', {}, 'Include photos')), h('label', { className: 'c' }, logs, h('span', {}, 'Include check history and harvest visits')),
-    h('div', { className: 'row' }, btn('Share a Land Map file', async () => {
+    h('h3', {}, 'For someone using Into the Woods'), h('label', { className: 'c' }, pics, h('span', {}, 'Include photos')), h('label', { className: 'c' }, logs, h('span', {}, 'Include check history and harvest visits')),
+    h('div', { className: 'row' }, btn('Share an Into the Woods file', async () => {
       some(); const { photos, ...rest } = sharePackage(picked(), pics.checked ? await db.all('photos') : [], S.types, { logs: logs.checked, photos: pics.checked });
       const parts = [JSON.stringify(rest).slice(0, -1) + ',"photos":['];
       for (let i = 0; i < photos.length; i++) parts.push((i ? ',' : '') + await photoText(photos[i]));
@@ -832,7 +832,7 @@ function shareSheet() {
 // Merge: for each item, the most recently changed copy wins. Check logs are combined.
 async function restore(file) {
   let j; try { j = JSON.parse(await file.text()); } catch { throw new Error('This is not a complete backup file.'); }
-  if (j.app !== 'land-map' || !Array.isArray(j.features) || !Array.isArray(j.photos)) throw new Error('This is not a Land Map backup.');
+  if (j.app !== 'land-map' || !Array.isArray(j.features) || !Array.isArray(j.photos)) throw new Error('This is not an Into the Woods backup.');
   if (j.version > 1) throw new Error('This backup was made by a newer version of the app.');
   const okShape = f => typeof f?.id === 'string' && typeof f.updated === 'string' && (f.deleted || (['point', 'line', 'area'].includes(f.kind) && f.coords?.length && f.coords.every(p => Array.isArray(p) && p.every(Number.isFinite))));
   if (!j.features.every(okShape)) throw new Error('This backup is damaged. Nothing was changed.');
@@ -900,7 +900,7 @@ guard(async () => {
   showNag();
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator) {
-    if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => toast('Land Map was updated. Close and reopen it to use the new version.', 9000));
+    if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => toast('Into the Woods was updated. Close and reopen it to use the new version.', 9000));
     await navigator.serviceWorker.register('sw.js');
   }
   document.body.dataset.ready = '1';

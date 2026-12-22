@@ -1,4 +1,6 @@
-# Land Map
+# Into the Woods
+
+First called Land Map. The web address, saved-data name and backup format still say `land-map`. Do not change those: phones would lose sight of their saved places, and old backups would not load.
 
 An offline property map for an Android phone. It is a plain web page with no build step: open `index.html` from any web server that uses https.
 

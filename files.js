@@ -17,14 +17,14 @@ export function toGPX(features, typeName) {
   const w = features.filter(f => f.kind === 'point').map(f => pt('wpt', f.coords[0], `<time>${esc(f.created)}</time>${meta(f)}`));
   const t = features.filter(f => f.kind !== 'point').map(f =>
     `<trk>${meta(f)}<trkseg>${(f.kind === 'area' ? close(f.coords) : f.coords).map(p => pt('trkpt', p)).join('')}</trkseg></trk>`);
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Land Map" xmlns="http://www.topografix.com/GPX/1/1">\n${[...w, ...t].join('\n')}\n</gpx>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Into the Woods" xmlns="http://www.topografix.com/GPX/1/1">\n${[...w, ...t].join('\n')}\n</gpx>`;
 }
 export function toKML(features, typeName) {
   const c = pts => pts.map(p => `${p[1].toFixed(7)},${p[0].toFixed(7)},0`).join(' ');
   const geom = f => f.kind === 'point' ? `<Point><coordinates>${c(f.coords)}</coordinates></Point>`
     : f.kind === 'line' ? `<LineString><coordinates>${c(f.coords)}</coordinates></LineString>`
       : `<Polygon><outerBoundaryIs><LinearRing><coordinates>${c(close(f.coords))}</coordinates></LinearRing></outerBoundaryIs></Polygon>`;
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Land Map</name>\n${features.map(f =>
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Into the Woods</name>\n${features.map(f =>
     `<Placemark><name>${esc(f.name || typeName(f.type))}</name><description>${esc(details(f, typeName))}</description>${geom(f)}</Placemark>`).join('\n')}\n</Document></kml>`;
 }
 
