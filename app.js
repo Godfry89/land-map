@@ -485,7 +485,7 @@ function startSignView(f, r) {
   signLayer.clearLayers(); closeSheet(); setFollow(false);
   for (const g of r.gaps) L.polyline(g.path, { color: '#ff1744', weight: 8, opacity: 0.75, interactive: false }).addTo(signLayer);
   for (const c of r.bare) L.circleMarker(c, { radius: 13, color: '#ff1744', weight: 4, fillColor: '#fff', fillOpacity: 0.6, interactive: false }).addTo(signLayer);
-  map.fitBounds(f.coords, { padding: [30, 90] });
+  map.fitBounds(f.coords, { paddingTopLeft: [30, 50], paddingBottomRight: [30, 300] });
   const more = r.gaps.reduce((s, g) => s + g.needed, 0), good = !r.gaps.length && !r.bare.length;
   $('draw').hidden = false;
   $('draw').replaceChildren(h('strong', {}, good ? 'No gaps found' : 'Signs are missing'),
