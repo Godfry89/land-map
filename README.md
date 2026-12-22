@@ -1,0 +1,14 @@
+# Land Map
+
+An offline property map for an Android phone. It is a plain web page with no build step: open `index.html` from any web server that uses https.
+
+- `config.js`: the easy things to change (pin types, tree list, statuses, map sources, parcel source).
+- `app.js`: the screens. `geo.js`: distances, areas, survey and sign math. `files.js`: GPX, KML, GeoJSON and parcel downloads. `db.js`: storage on the phone.
+- `sw.js`: keeps the app available offline. **Change `VERSION` in this file every time any file changes**, or phones keep the old copy.
+- Tests: `node --test tests/*.mjs`
+
+Pins, photos, property lines and backups stay on the device. **Do not add backup files, addresses or owner names to this folder if it is public.**
+
+Moving the app to a different web address starts it empty. Make a backup first, then merge it at the new address.
+
+Maps and parcels: Vermont Center for Geographic Information (VCGI) and U.S. Geological Survey. Map display: Leaflet (license in `vendor/`).

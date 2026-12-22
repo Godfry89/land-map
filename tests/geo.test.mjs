@@ -1,0 +1,43 @@
+// Run with: node --test tests/
+// Reference numbers come from pyproj (the standard geodesy library), WGS84.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as g from '../geo.js';
+const near = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `${a} is not within ${tol} of ${b}`);
+const P = [[40.1, -80.5], [40.1, -80.49], [40.108, -80.487], [40.11, -80.502]];
+test('area and perimeter match pyproj', () => { near(g.area(P), 1069816.90, 1069816 * 0.0005); near(g.pathLength(P, true), 4198.47, 0.5); });
+test('distance and bearing match pyproj', () => { near(g.distance(P[0], P[2]), 1420.454, 0.1); near(g.bearing(P[0], P[2]), 51.287, 0.02); });
+test('offset matches pyproj', () => { const p = g.offset(P[0], 45.504, 500); near(p[0], 40.1031559, 1e-6); near(p[1], -80.4958172, 1e-6); });
+test('survey bearings', () => {
+  near(g.parseCall('N 45°30\'15" E 210.5 ft').bearing, 45.504, 0.001); near(g.parseCall('N 45°30\'15" E 210.5 ft').metres, 64.16, 0.01);
+  near(g.parseCall('S 10 30 00 W, 1,320 feet').bearing, 190.5, 0.001); near(g.parseCall("S 10-30-00 W 100'").metres, 30.48, 0.001);
+  near(g.parseCall('N 10° W 100 m').metres, 100, 0); near(g.parseCall('S 89.5 E 10').bearing, 90.5, 1e-9); assert.equal(g.parseCall('hello'), null);
+});
+test('a square of calls closes and a typo does not', () => {
+  const c = s => s.map(g.parseCall), ok = g.walkCalls(P[0], c(['N 0 E 660', 'N 90 E 660', 'S 0 E 660', 'S 90 W 660']));
+  assert.ok(ok.closed); assert.equal(ok.pts.length, 4); near(g.area(ok.pts) / g.ACRE, 10, 0.01);
+  assert.ok(!g.walkCalls(P[0], c(['N 0 E 660', 'N 90 E 660', 'S 0 E 60', 'S 90 W 660'])).closed);
+});
+test('coordinates', () => {
+  assert.deepEqual(g.parseCoord('40.1, -80.5'), [40.1, -80.5]);
+  const p = g.parseCoord('40°07\'24.2"N 80°34\'04.1"W'); near(p[0], 40.123389, 1e-5); near(p[1], -80.567806, 1e-5);
+  assert.equal(g.parseCoord('140, 10'), null);
+});
+test('averaging ignores a bad fix and does not claim false accuracy', () => {
+  const r = g.averageFixes([{ lat: 40, lon: -80, acc: 5 }, { lat: 40.00001, lon: -80, acc: 5 }, { lat: 40.01, lon: -80, acc: 60 }]);
+  assert.equal(r.used, 2); near(r.pos[0], 40.000005, 1e-7); assert.equal(r.acc, 5);
+});
+test('crossing outline', () => { assert.ok(!g.selfCrosses(P)); assert.ok(g.selfCrosses([P[0], P[2], P[1], P[3]])); });
+test('tiles', () => { assert.deepEqual(g.tileXY(40.1, -80.5, 16), [18113, 24786]); });
+test('sign spacing on a 1,320 ft square', () => {
+  const o = [44.9, -72.2], q = [o, g.offset(o, 0, 1320 * g.FT)]; q.push(g.offset(q[1], 90, 1320 * g.FT), g.offset(o, 90, 1320 * g.FT));
+  // An extra point part way along a straight side is not a corner.
+  const ring = [q[0], g.offset(q[0], 0, 500 * g.FT), q[1], q[2], q[3]];
+  let r = g.signCheck(ring, []); assert.equal(r.corners.length, 4); assert.equal(r.bare.length, 4); assert.equal(r.gaps.length, 1); assert.equal(r.gaps[0].needed, 14); near(r.total / g.FT, 5280, 2);
+  r = g.signCheck(ring, q); assert.equal(r.bare.length, 0); assert.equal(r.gaps.length, 4); assert.equal(r.gaps[0].needed, 3);
+  const full = q.flatMap((p, i) => [0, 330, 660, 990].map(d => g.offset(p, i * 90, d * g.FT)));
+  r = g.signCheck(ring, full); assert.equal(r.counted, 16); assert.equal(r.gaps.length, 0); assert.equal(r.bare.length, 0);
+  const less = full.filter((_, i) => i !== 1 && i !== 0); r = g.signCheck(ring, less); assert.equal(r.gaps.length, 1); near(r.gaps[0].length / g.FT, 990, 2); assert.equal(r.bare.length, 1);
+  r = g.signCheck(ring, [...full, g.offset(o, 45, 300)]); assert.equal(r.off.length, 1);
+});
+test('recording date', () => { assert.equal(g.addDays('2026-12-22', 365), '2027-12-22'); assert.equal(g.addDays('2027-12-22', 365), '2028-12-21'); assert.equal(g.daysBetween('2027-03-01', '2027-04-01'), 31); });

@@ -1,0 +1,619 @@
+import * as geo from './geo.js';
+import * as db from './db.js';
+import { toGPX, toKML, readFile, fetchParcels } from './files.js';
+import { TYPES, SPECIES, STATUSES, MAPS, CREDIT, START_VIEW, PARCELS } from './config.js';
+
+const $ = id => document.getElementById(id);
+// Build page elements. Text always goes in as text, never as HTML.
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v);
+  }
+  e.append(...kids.flat(Infinity).filter(k => k != null && k !== false));
+  return e;
+}
+const btn = (text, onclick, cls = '') => h('button', { type: 'button', className: 'b ' + cls, onclick: guard(onclick) }, text);
+const field = (label, input) => h('label', { className: 'f' }, label, input);
+const uid = () => crypto.randomUUID();
+const now = () => new Date().toISOString();
+const day = iso => new Date(iso).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+const when = iso => new Date(iso).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+let toastTimer;
+function toast(text, ms = 3500) {
+  $('toast').textContent = text; $('toast').hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, ms);
+}
+function guard(fn) {
+  return async (...a) => {
+    try { return await fn(...a); } catch (e) {
+      console.error(e);
+      toast(e.name === 'QuotaExceededError' ? 'The phone is out of storage. This was NOT saved.' : e.message || 'Something went wrong.', 7000);
+    }
+  };
+}
+
+// ---------- State ----------
+const S = { map: MAPS[0].id, names: true, parcels: true, owners: false, ownerField: PARCELS.label, hidden: [], types: [], parcelUrl: PARCELS.url, view: null, lastBackup: null, recorded: '' };
+let features = new Map(), parcelSets = [], fix = null, follow = false, target = null, heading = null;
+const saveS = k => db.put('settings', S[k], k);
+const types = () => [...TYPES, ...S.types];
+const typeOf = id => types().find(t => t.id === id) || TYPES.find(t => t.id === 'other');
+const typeName = id => typeOf(id).name;
+const title = f => f.name || (f.species ? f.species : typeName(f.type));
+const center = f => f.kind === 'point' ? f.coords[0] : f.kind === 'line' ? f.coords[Math.floor(f.coords.length / 2)]
+  : f.coords.reduce((s, p) => [s[0] + p[0] / f.coords.length, s[1] + p[1] / f.coords.length], [0, 0]);
+const size = f => f.kind === 'area' ? geo.fmtArea(geo.area(f.coords)) : f.kind === 'line' ? geo.fmtDist(geo.pathLength(f.coords)) : '';
+const live = () => [...features.values()].filter(f => !f.deleted);
+const lastCheck = f => f.checks?.length ? f.checks[f.checks.length - 1] : null;
+
+// ---------- Map ----------
+const map = L.map('map', { zoomControl: false, maxZoom: 20, minZoom: 4, tapHold: true }).setView(START_VIEW.slice(0, 2), START_VIEW[2]);
+map.attributionControl.setPrefix(false);
+L.control.scale({ metric: false, position: 'bottomleft' }).addTo(map);
+map.createPane('parcels').style.zIndex = 350;
+const parcelCanvas = L.canvas({ pane: 'parcels', padding: 0.3 });
+const parcelLayer = L.layerGroup().addTo(map), ownerLayer = L.layerGroup().addTo(map);
+const shapeLayer = L.layerGroup().addTo(map), pinLayer = L.layerGroup().addTo(map), meLayer = L.layerGroup().addTo(map), drawLayer = L.layerGroup().addTo(map), signLayer = L.layerGroup().addTo(map);
+
+const tileKey = (id, z, x, y) => `${id}/${z}/${x}/${y}`;
+// Use the downloaded copy of each map square if there is one, or the internet if not.
+const StoredTiles = L.GridLayer.extend({
+  createTile(c, done) {
+    const img = document.createElement('img'), src = this.options.src;
+    img.alt = '';
+    db.get('tiles', tileKey(src.id, c.z, c.x, c.y)).catch(() => null).then(buf => {
+      const url = buf ? URL.createObjectURL(new Blob([buf])) : src.url(c.z, c.x, c.y);
+      img.onload = () => { if (buf) URL.revokeObjectURL(url); done(null, img); };
+      img.onerror = () => { img.removeAttribute('src'); done(new Error('missing map square'), img); };
+      img.src = url;
+    });
+    return img;
+  }
+});
+let base;
+function drawBase() {
+  base?.remove();
+  const src = MAPS.find(m => m.id === S.map) || MAPS[0];
+  base = new StoredTiles({ src, maxNativeZoom: src.max, maxZoom: 20, attribution: CREDIT }).addTo(map);
+}
+function pinIcon(f) {
+  const t = typeOf(f.type);
+  const el = h('div', { className: 'pin' + (['Planned', 'Missing', 'Removed'].includes(f.status) ? ' off' : '') }, h('span', {}, t.icon));
+  el.style.background = t.color;
+  return L.divIcon({ className: '', html: el, iconSize: [34, 34], iconAnchor: [17, 41], tooltipAnchor: [14, -24] });
+}
+function drawFeatures() {
+  shapeLayer.clearLayers(); pinLayer.clearLayers();
+  for (const f of live()) {
+    if (S.hidden.includes(f.type) || f.id === drawing?.edit?.id) continue;
+    const t = typeOf(f.type);
+    const l = f.kind === 'point' ? L.marker(f.coords[0], { icon: pinIcon(f), title: title(f) }).addTo(pinLayer)
+      : f.kind === 'line' ? L.polyline(f.coords, { color: t.color, weight: 5 }).addTo(shapeLayer)
+        : L.polygon(f.coords, { color: t.color, weight: f.type === 'boundary' ? 4 : 3, fillOpacity: f.type === 'boundary' ? 0 : 0.25 }).addTo(shapeLayer);
+    if (S.names) l.bindTooltip(document.createTextNode(title(f)).textContent.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])),
+      { permanent: true, className: 'nm', direction: f.kind === 'point' ? 'right' : 'center' });
+    l.on('click', e => { if (drawing || picking) return; L.DomEvent.stop(e); showFeature(f.id); });
+  }
+}
+function drawParcels() {
+  parcelLayer.clearLayers();
+  if (S.parcels) for (const set of parcelSets) for (const p of set.items)
+    L.polyline(p.rings.map(r => p.kind === 'area' ? [...r, r[0]] : r), { renderer: parcelCanvas, color: '#ffd600', weight: 2, interactive: false }).addTo(parcelLayer);
+  drawOwners();
+}
+function drawOwners() {
+  ownerLayer.clearLayers();
+  if (!S.parcels || !S.owners || !S.ownerField || map.getZoom() < 15) return;
+  const v = map.getBounds(); let n = 0;
+  for (const set of parcelSets) for (const p of set.items) {
+    const name = p.props[S.ownerField] || (S.ownerField === 'name' && p.name);
+    if (!name || p.kind !== 'area') continue;
+    const c = L.latLngBounds(p.rings[0]).getCenter();
+    if (!v.contains(c) || ++n > 120) continue;
+    L.tooltip({ permanent: true, direction: 'center', className: 'own', pane: 'tooltipPane' }).setLatLng(c).setContent(h('span', {}, String(name))).addTo(ownerLayer);
+  }
+}
+map.on('moveend', guard(() => { drawOwners(); const c = map.getCenter(); S.view = [c.lat, c.lng, map.getZoom()]; return saveS('view'); }));
+map.on('dragstart', () => setFollow(false));
+map.on('click', e => {
+  const p = [e.latlng.lat, e.latlng.lng];
+  if (drawing) return addVertex(p);
+  if (picking) return;
+  if (S.parcels) for (const set of parcelSets) for (const q of set.items)
+    if (q.kind === 'area' && geo.inRings(p, q.rings)) return showParcel(q, set);
+});
+map.on('contextmenu', e => { if (!drawing && !picking) editFeature({ kind: 'point', coords: [[e.latlng.lat, e.latlng.lng]], how: 'placed on the map' }); });
+
+// ---------- Location ----------
+let lastFixAt = 0, onFix = null;
+function startGPS() {
+  if (!navigator.geolocation) return void ($('status').textContent = 'This device has no location service');
+  navigator.geolocation.watchPosition(p => {
+    const first = !fix;
+    fix = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, heading: p.coords.heading, speed: p.coords.speed };
+    lastFixAt = Date.now();
+    onFix?.(fix); drawMe(); showStatus(); updateNav();
+    if (first && !S.view) { map.setView([fix.lat, fix.lon], 16); setFollow(true); }
+    else if (follow) map.panTo([fix.lat, fix.lon]);
+  }, e => {
+    fix = null; lastFixAt = 0; drawMe(); updateNav();
+    $('status').textContent = e.code === 1 ? 'Location is blocked. Allow it for this app in your phone settings.' : 'No GPS signal yet';
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 60000 });
+}
+const stale = () => !fix || Date.now() - lastFixAt > 20000;
+function showStatus() {
+  if (!fix) return;
+  $('status').textContent = (stale() ? `Old position, ${Math.round((Date.now() - lastFixAt) / 1000)} seconds ago` : `Accurate to about ${Math.round(fix.acc / geo.FT)} ft`) + (navigator.onLine ? '' : ' · offline');
+}
+setInterval(() => { if (stale()) { showStatus(); updateNav(); } }, 5000);
+function drawMe() {
+  meLayer.clearLayers();
+  if (!fix) return;
+  const p = [fix.lat, fix.lon];
+  L.circle(p, { radius: fix.acc, color: '#1565c0', weight: 1, fillOpacity: 0.12, interactive: false }).addTo(meLayer);
+  L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#1565c0', fillOpacity: 1, interactive: false }).addTo(meLayer);
+  if (target) L.polyline([p, target.pos], { color: '#d50000', weight: 3, dashArray: '8 8', interactive: false }).addTo(meLayer);
+}
+function setFollow(on) { follow = on; $('locate').classList.toggle('on', on); }
+$('locate').onclick = () => {
+  if (!fix) return toast('No location yet. Step into the open and wait a moment.');
+  map.setView([fix.lat, fix.lon], Math.max(map.getZoom(), 16)); setFollow(true);
+};
+let wake;
+async function stayAwake(on) {
+  try { if (on) wake ||= await navigator.wakeLock?.request('screen'); else if (!target && !onFix) { await wake?.release(); wake = null; } } catch { wake = null; }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wake = null; if (target || onFix) stayAwake(true); } });
+
+// ---------- Take me back ----------
+addEventListener('deviceorientationabsolute', e => {
+  if (e.alpha == null) return;
+  heading = (360 - e.alpha + (screen.orientation?.angle || 0)) % 360;
+  if (target) updateNav();
+});
+function navigateTo(f) {
+  target = { pos: center(f), name: title(f), acc: f.acc }; closeSheet(); stayAwake(true); drawMe(); updateNav();
+  if (fix) map.fitBounds([[fix.lat, fix.lon], target.pos], { padding: [60, 120], maxZoom: 18 });
+}
+function updateNav() {
+  $('nav').hidden = !target;
+  if (!target) return;
+  const stop = btn('Stop', () => { target = null; stayAwake(false); drawMe(); updateNav(); });
+  if (stale()) return $('nav').replaceChildren(h('div', { className: 'arrow' }, '…'), h('div', {}, `Waiting for GPS to guide you to ${target.name}`), stop);
+  const me = [fix.lat, fix.lon], d = geo.distance(me, target.pos), b = geo.bearing(me, target.pos);
+  const dir = fix.speed > 0.7 && Number.isFinite(fix.heading) ? fix.heading : heading;
+  const near = d < Math.max(fix.acc, target.acc || 0);
+  const arrow = h('div', { className: 'arrow' }, near ? '◎' : '⬆');
+  if (!near) arrow.style.transform = `rotate(${b - (dir ?? 0)}deg)`;
+  $('nav').replaceChildren(arrow, h('div', {}, h('strong', {}, `${geo.fmtDist(d)} ${geo.compass(b)}`), h('br'), target.name,
+    h('div', { className: 'dim' }, near ? 'You are within GPS accuracy. Look around you.' : dir == null ? 'No compass: arrow assumes the top of the phone points north' : 'Arrow is relative to the way the phone points')), stop);
+}
+
+// ---------- Sheets ----------
+let onClose = null;
+function sheet(name, ...kids) {
+  onClose?.(); onClose = null;
+  $('sheet').replaceChildren(h('header', {}, h('h2', {}, name), h('button', { className: 'x', ariaLabel: 'Close', onclick: closeSheet }, '✕')), ...kids.flat(Infinity).filter(Boolean));
+  $('sheet').hidden = false; $('sheet').scrollTop = 0;
+}
+function closeSheet() { onClose?.(); onClose = null; $('sheet').hidden = true; }
+function confirmSheet(name, text, yes, run, back) {
+  sheet(name, h('p', {}, text), h('div', { className: 'row' }, btn('Cancel', back || closeSheet), btn(yes, run, 'bad')));
+}
+// The phone's Back button closes the open sheet instead of leaving the app.
+history.replaceState({ root: 1 }, ''); history.pushState({}, '');
+addEventListener('popstate', () => {
+  if (!$('sheet').hidden) closeSheet(); else if (drawing) stopDraw(); else if (picking) stopPick(); else return history.back();
+  history.pushState({}, '');
+});
+
+// ---------- Adding pins ----------
+let picking = null;
+function pinSheet() {
+  sheet('Add a pin',
+    h('p', { className: 'dim' }, 'You can also press and hold anywhere on the map.'),
+    h('div', { className: 'row' }, btn('Where I am standing', () => averageSheet(r => editFeature({ kind: 'point', ...r })), 'go')),
+    h('div', { className: 'row' }, btn('Pick a spot on the map', () => pick('Move the map until the cross is on the spot', p => editFeature({ kind: 'point', coords: [p], how: 'placed on the map' })))));
+}
+function pick(text, done) {
+  signLayer.clearLayers(); closeSheet(); picking = done; setFollow(false); $('cross').hidden = false; $('draw').hidden = false;
+  $('draw').replaceChildren(h('p', {}, text), h('div', { className: 'row' }, btn('Cancel', stopPick), btn('Use this spot', () => { const c = map.getCenter(), f = picking; stopPick(); f([c.lat, c.lng]); }, 'go')));
+}
+function stopPick() { picking = null; $('cross').hidden = true; $('draw').hidden = true; }
+function averageSheet(done) {
+  const fixes = [], bar = h('progress', { max: 30, value: 0 }), text = h('p', {}, 'Waiting for GPS…');
+  const use = btn('Use it now', () => {
+    const r = geo.averageFixes(fixes); if (!r) return;
+    done({ coords: [r.pos], acc: r.acc, how: `average of ${r.used} GPS readings` });
+  }, 'go');
+  use.disabled = true;
+  sheet('Stand still', h('p', {}, 'Hold the phone still over the spot. 30 seconds is good; longer helps under trees.'), bar, text, h('div', { className: 'row' }, btn('Cancel', closeSheet), use));
+  const started = Date.now();
+  onFix = f => {
+    fixes.push(f); const r = geo.averageFixes(fixes);
+    use.disabled = false; bar.value = (Date.now() - started) / 1000;
+    text.textContent = `${fixes.length} readings · accurate to about ${Math.round(r.acc / geo.FT)} ft`;
+  };
+  if (!stale()) onFix(fix);
+  stayAwake(true);
+  onClose = () => { onFix = null; stayAwake(false); };
+}
+
+// ---------- Create and edit ----------
+async function store(f) { f.updated = now(); await db.put('features', f); features.set(f.id, f); drawFeatures(); }
+function editFeature(d) {
+  const old = d.id ? d : null, f = { type: '', name: '', notes: '', species: '', status: '', ...d };
+  const name = h('input', { value: f.name, maxLength: 120, placeholder: 'Optional' }), notes = h('textarea', { value: f.notes });
+  const species = h('input', { value: f.species, placeholder: 'For example, black locust', list: 'sp' });
+  const status = h('select', {}, h('option', { value: '' }, 'Not set'), STATUSES.map(s => h('option', { value: s }, s))); status.value = f.status;
+  const sp = h('div', {}, field('Kind of tree', species), h('datalist', { id: 'sp' }, SPECIES.map(s => h('option', { value: s }))));
+  const grid = h('div', { className: 'types' });
+  const paint = () => {
+    grid.replaceChildren(...types().filter(t => t.kinds.includes(f.kind) || t.id === f.type).map(t =>
+      h('button', { type: 'button', className: t.id === f.type ? 'on' : '', onclick: () => { f.type = t.id; paint(); } }, h('i', {}, t.icon), t.name)));
+    sp.hidden = !typeOf(f.type).species;
+  };
+  paint();
+  sheet(old ? 'Edit' : f.kind === 'point' ? 'New pin' : f.kind === 'line' ? 'Save this line' : 'Save this area',
+    size(f) && h('p', {}, h('strong', {}, size(f))), f.acc ? h('p', { className: 'dim' }, `Accurate to about ${Math.round(f.acc / geo.FT)} ft`) : null,
+    grid, field('Name', name), sp, field('Status', status), field('Notes', notes),
+    h('div', { className: 'row' }, btn('Cancel', closeSheet), btn('Save', async () => {
+      if (!f.type) return toast('Choose a type first');
+      const latest = old ? features.get(f.id) : null;
+      const v = { ...f, ...latest, type: f.type, id: f.id || uid(), created: f.created || now(), checks: latest?.checks || f.checks || [],
+        name: name.value.trim(), notes: notes.value.trim(), species: typeOf(f.type).species ? species.value.trim() : '', status: status.value };
+      await store(v);
+      if (S.hidden.includes(v.type)) { S.hidden = S.hidden.filter(t => t !== v.type); await saveS('hidden'); drawFeatures(); }
+      toast('Saved'); showFeature(v.id);
+    }, 'go')));
+}
+async function showFeature(id) {
+  const f = features.get(id); if (!f || f.deleted) return closeSheet();
+  const t = typeOf(f.type), c = center(f), photos = (await db.photosOf(id)).filter(p => !p.deleted).sort((a, b) => b.at.localeCompare(a.at)), urls = [];
+  const file = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: guard(async () => {
+    const n = file.files.length;
+    for (const x of file.files) await db.put('photos', { id: uid(), featureId: id, at: now(), ...await shrink(x) });
+    await store(features.get(id)); toast(n > 1 ? 'Photos saved' : 'Photo saved'); showFeature(id);
+  }) });
+  const info = [t.name, f.species, f.status].filter(Boolean).join(' · ');
+  sheet(`${t.icon} ${title(f)}`, h('p', {}, info), size(f) && h('p', {}, h('strong', {}, size(f)), f.kind === 'area' ? ` · ${geo.fmtDist(geo.pathLength(f.coords, true))} around` : ''),
+    f.notes && h('p', {}, f.notes),
+    h('p', { className: 'dim' }, `${c[0].toFixed(6)}, ${c[1].toFixed(6)}`, f.acc ? ` · accurate to about ${Math.round(f.acc / geo.FT)} ft` : '', f.how ? ` · ${f.how}` : '', h('br'), `Added ${when(f.created)}`),
+    h('div', { className: 'row' }, btn('Take me there', () => navigateTo(f), 'go'), btn('Show on map', () => { closeSheet(); setFollow(false); f.kind === 'point' ? map.setView(c, Math.max(17, map.getZoom())) : map.fitBounds(f.coords, { padding: [30, 60] }); })),
+    h('div', { className: 'row' }, btn('Edit details', () => editFeature(f)), btn(f.kind === 'point' ? 'Move' : 'Edit shape', () => f.kind === 'point' ? movePin(f) : startDraw(f)), btn('Delete', () =>
+      confirmSheet('Delete this?', `"${title(f)}", its history and its ${photos.length} photo(s) will be removed from this device.`, 'Delete', async () => {
+        const gone = { id, deleted: true, updated: now() };
+        await db.removeFeature(id); await db.put('features', gone); features.set(id, gone); if (target) { target = null; updateNav(); drawMe(); } drawFeatures(); closeSheet(); toast('Deleted');
+      }, () => showFeature(id)), 'bad')),
+    h('h3', {}, 'Photos'), file, h('div', { className: 'row' }, btn('Add photo', () => file.click())),
+    h('div', { className: 'photos' }, photos.map(p => {
+      const u = URL.createObjectURL(new Blob([p.data], { type: 'image/jpeg' })); urls.push(u);
+      const img = h('img', { src: u, alt: `Photo from ${when(p.at)}`, onclick: () => img.classList.toggle('big') });
+      return h('figure', {}, img, h('figcaption', {}, p.taken && Math.abs(new Date(p.at) - new Date(p.taken)) > 3600000 ? `File dated ${when(p.taken)}, added ${day(p.at)}` : when(p.at), ' ', btn('Remove', () =>
+        confirmSheet('Remove this photo?', 'It will be removed from this app.', 'Remove', async () => { await db.put('photos', { id: p.id, featureId: id, at: now(), deleted: true }); await store(features.get(id)); showFeature(id); }, () => showFeature(id)), 'bad')));
+    })),
+    (t.check || f.checks?.length > 0) && [h('h3', {}, 'Check history'), checkForm(f), f.checks?.length ? h('table', {}, [...f.checks].reverse().map(k => h('tr', {}, h('td', {}, when(k.at)), h('td', {}, [k.status, k.note].filter(Boolean).join(': ') || 'Checked', k.away ? h('div', { className: 'dim' }, `Logged ${geo.fmtDist(k.away)} from the pin`) : '')))) : h('p', { className: 'dim' }, 'Never checked')]);
+  onClose = () => urls.forEach(u => URL.revokeObjectURL(u));
+}
+function checkForm(f) {
+  const status = h('select', { ariaLabel: 'Status' }, STATUSES.map(s => h('option', { value: s }, s))); status.value = f.status && f.status !== 'Planned' ? f.status : 'In place';
+  const note = h('input', { placeholder: 'Note (optional)', ariaLabel: 'Note' });
+  return h('div', {}, status, note, h('div', { className: 'row' }, btn('Log a check now', async () => {
+    const v = features.get(f.id), k = { at: now(), status: status.value, note: note.value.trim() };
+    if (!stale()) k.away = geo.distance([fix.lat, fix.lon], center(v));
+    await store({ ...v, status: k.status, checks: [...(v.checks || []), k] }); toast('Check saved'); showFeature(f.id);
+  })));
+}
+async function shrink(file) {
+  let bmp; try { bmp = await createImageBitmap(file); } catch { throw new Error('This photo type could not be read. Try a JPEG.'); }
+  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height)), c = h('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); bmp.close();
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.82));
+  if (!blob) throw new Error('This photo could not be saved.');
+  return { data: await blob.arrayBuffer(), taken: new Date(file.lastModified).toISOString() };
+}
+function movePin(f) {
+  const save = async r => { const v = { ...features.get(f.id), acc: undefined, ...r }; await store(v); toast('Moved'); showFeature(f.id); };
+  sheet('Move this pin', h('div', { className: 'row' }, btn('To where I am standing', () => averageSheet(guard(save)), 'go')),
+    h('div', { className: 'row' }, btn('To a spot on the map', () => { map.setView(f.coords[0], Math.max(17, map.getZoom())); pick('Move the map until the cross is on the new spot', guard(p => save({ coords: [p], how: 'placed on the map' }))); })));
+}
+
+// ---------- Measuring and drawing ----------
+let drawing = null;
+function startDraw(edit) {
+  signLayer.clearLayers(); closeSheet(); setFollow(false);
+  drawing = { pts: edit ? edit.coords.map(p => [...p]) : [], area: edit ? edit.kind === 'area' : false, edit };
+  if (edit) map.fitBounds(edit.coords, { padding: [40, 160] });
+  drawFeatures(); paintDraw();
+}
+function stopDraw() { drawing = null; drawLayer.clearLayers(); $('draw').hidden = true; drawFeatures(); }
+function addVertex(p) { drawing.pts.push(p); paintDraw(); }
+function measureText() {
+  const { pts, area } = drawing;
+  if (area) return pts.length < 3 ? 'Tap at least 3 corners' : geo.selfCrosses(pts) ? 'The outline crosses itself. Drag a corner to fix it.' : `${geo.fmtArea(geo.area(pts))} · ${geo.fmtDist(geo.pathLength(pts, true))} around`;
+  return pts.length < 2 ? 'Tap the map to add points' : geo.fmtDist(geo.pathLength(pts));
+}
+function paintDraw() {
+  const d = drawing, text = h('strong', {}, measureText());
+  drawLayer.clearLayers();
+  const shape = (d.area ? L.polygon : L.polyline)(d.pts, { color: '#d50000', weight: 3, fillOpacity: 0.15, interactive: false }).addTo(drawLayer);
+  d.pts.forEach((p, i) => {
+    const m = L.marker(p, { draggable: true, icon: L.divIcon({ className: 'vx', iconSize: [20, 20] }) }).addTo(drawLayer);
+    m.on('drag', () => { const q = m.getLatLng(); d.pts[i] = [q.lat, q.lng]; shape.setLatLngs(d.pts); text.textContent = measureText(); });
+    m.on('dragend', paintDraw);
+  });
+  const bad = d.area ? d.pts.length < 3 || geo.selfCrosses(d.pts) : d.pts.length < 2;
+  const save = btn('Save', async () => {
+    const pts = d.pts, kind = d.area ? 'area' : 'line', edit = d.edit;
+    if (edit) { await store({ ...features.get(edit.id), coords: pts, kind }); stopDraw(); toast('Shape saved'); return showFeature(edit.id); }
+    stopDraw(); editFeature({ kind, coords: pts });
+  }, 'go'); save.disabled = bad;
+  $('draw').hidden = false;
+  $('draw').replaceChildren(h('div', {}, text),
+    h('div', { className: 'row' },
+      d.edit ? null : btn(d.area ? 'Measure distance' : 'Measure area', () => { d.area = !d.area; paintDraw(); }),
+      btn('Add my spot', () => stale() ? toast('No current GPS position') : addVertex([fix.lat, fix.lon])),
+      btn('Undo', () => { d.pts.pop(); paintDraw(); })),
+    h('div', { className: 'row' }, btn('Close', stopDraw), save));
+}
+
+// ---------- List ----------
+let listSort = 'near', listText = '';
+function listSheet() {
+  const box = h('div'), q = h('input', { type: 'search', placeholder: 'Search names, notes, trees', value: listText, ariaLabel: 'Search', oninput: () => { listText = q.value; paint(); } });
+  const sort = h('select', { ariaLabel: 'Sort', onchange: () => { listSort = sort.value; paint(); } }, h('option', { value: 'near' }, 'Nearest first'), h('option', { value: 'new' }, 'Newest first'), h('option', { value: 'check' }, 'Longest since checked')); sort.value = listSort;
+  const paint = () => {
+    const me = fix && [fix.lat, fix.lon], s = listText.toLowerCase();
+    let l = live().filter(f => !S.hidden.includes(f.type) && [title(f), f.notes, f.species, f.status, typeName(f.type)].join(' ').toLowerCase().includes(s));
+    if (listSort === 'check') l = l.filter(f => typeOf(f.type).check).sort((a, b) => (lastCheck(a)?.at || '').localeCompare(lastCheck(b)?.at || ''));
+    else if (listSort === 'near' && me) l.sort((a, b) => geo.distance(me, center(a)) - geo.distance(me, center(b)));
+    else l.sort((a, b) => b.created.localeCompare(a.created));
+    box.replaceChildren(...l.map(f => h('button', { className: 'item', onclick: guard(() => showFeature(f.id)) }, h('i', {}, typeOf(f.type).icon), h('span', {}, title(f),
+      h('small', {}, [size(f), me && geo.fmtDist(geo.distance(me, center(f))) + ' away', f.status, typeOf(f.type).check && (lastCheck(f) ? `checked ${day(lastCheck(f).at)}` : 'never checked')].filter(Boolean).join(' · '))))));
+    if (!l.length) box.append(h('p', { className: 'dim' }, live().length ? 'Nothing matches. Types turned off in Filter are not listed.' : 'Nothing saved yet.'));
+  };
+  paint(); sheet('My places', q, sort, box);
+}
+
+// ---------- Filter ----------
+const check = (label, on, change, icon) => h('label', { className: 'c' }, h('input', { type: 'checkbox', checked: on, onchange: guard(e => change(e.target.checked)) }), h('span', {}, icon ? icon + ' ' : '', label));
+function layersSheet() {
+  const counts = {}; for (const f of live()) counts[f.type] = (counts[f.type] || 0) + 1;
+  const setAll = async hidden => { S.hidden = hidden; await saveS('hidden'); drawFeatures(); layersSheet(); };
+  const fields = new Set(); for (const s of parcelSets) for (const p of s.items.slice(0, 50)) Object.keys(p.props).forEach(k => fields.add(k));
+  const own = h('select', { onchange: guard(async () => { S.ownerField = own.value; await saveS('ownerField'); drawOwners(); }) }, h('option', { value: '' }, 'Choose…'), [...fields].sort().map(k => h('option', { value: k }, k))); own.value = S.ownerField;
+  sheet('Filter',
+    check('Show names next to pins', S.names, async v => { S.names = v; await saveS('names'); drawFeatures(); }),
+    h('h3', {}, 'Pins and areas'), h('div', { className: 'row' }, btn('Show all', () => setAll([])), btn('Hide all', () => setAll(types().map(t => t.id)))),
+    types().map(t => check(`${t.name} (${counts[t.id] || 0})`, !S.hidden.includes(t.id), async v => { S.hidden = S.hidden.filter(x => x !== t.id); if (!v) S.hidden.push(t.id); await saveS('hidden'); drawFeatures(); }, t.icon)),
+    h('h3', {}, 'Property lines'),
+    parcelSets.length ? [check('Show property lines', S.parcels, async v => { S.parcels = v; await saveS('parcels'); drawParcels(); }),
+      fields.size ? [check('Show a label on each property when zoomed in', S.owners, async v => { S.owners = v; await saveS('owners'); drawOwners(); }), field('Label to show (often the owner)', own)] : null]
+      : [h('p', { className: 'dim' }, 'None added yet.'), h('div', { className: 'row' }, btn('Add property lines', parcelsSheet))],
+    h('h3', {}, 'Map'), MAPS.map(m => h('label', { className: 'c' }, h('input', { type: 'radio', name: 'm', checked: S.map === m.id, onchange: guard(async () => { S.map = m.id; await saveS('map'); drawBase(); }) }), h('span', {}, m.name))));
+}
+
+// ---------- Property lines ----------
+const box = () => { const b = map.getBounds(); return { north: b.getNorth(), south: b.getSouth(), east: b.getEast(), west: b.getWest() }; };
+function parcelsSheet() {
+  const url = h('input', { type: 'url', value: S.parcelUrl, placeholder: 'https://…/MapServer/0' }), msg = h('p', { className: 'dim' });
+  const file = h('input', { type: 'file', hidden: true, onchange: guard(async () => { const x = file.files[0], items = readFile(await x.text()).filter(i => i.kind !== 'point'); if (!items.length) throw new Error('That file has no lines or outlines.'); await addSet(x.name, items); }) });
+  const addSet = async (name, items) => {
+    const s = { id: uid(), name, at: now(), items }; await db.put('parcels', s); parcelSets.push(s); S.parcels = true; await saveS('parcels'); drawParcels();
+    map.fitBounds(L.latLngBounds(items.flatMap(i => i.rings.flat())), { maxZoom: 16 }); toast(`${items.length} property outlines saved for offline use`); parcelsSheet();
+  };
+  const get = btn('Download lines for the map in view', async () => {
+    if (map.getZoom() < 12) throw new Error('Zoom in first, so the map shows only your property and the neighbors.');
+    get.disabled = true; msg.textContent = 'Downloading…';
+    try {
+      const r = await fetchParcels(url.value, box(), url.value.trim() === PARCELS.url ? PARCELS.fields : null, n => msg.textContent = `${n} properties so far…`).catch(e => { throw e instanceof TypeError ? new Error('Could not reach that server. Check your signal and the address. Some servers block apps like this one.') : e; });
+      if (!r.items.length) throw new Error('That server has no property outlines in this view.');
+      S.parcelUrl = url.value.trim(); await saveS('parcelUrl'); await addSet(new URL(url.value).hostname, r.items);
+      if (!r.complete) toast('Only part of this area was sent. Zoom in and download again to fill the gaps.', 8000);
+    } finally { get.disabled = false; msg.textContent = ''; }
+  }, 'go');
+  sheet('Property lines', h('p', {}, 'Tax map lines are approximate. They are not a survey and can be off by many feet.'),
+    h('h3', {}, 'From the state or county map server'), field('Parcel layer address (Vermont is filled in)', url), h('div', { className: 'row' }, get), msg,
+    h('h3', {}, 'From a file'), file, h('div', { className: 'row' }, btn('Open a KML, GPX or GeoJSON file', () => file.click())),
+    parcelSets.length > 0 && h('h3', {}, 'Saved'), parcelSets.map(s => h('div', { className: 'item' }, h('span', {}, s.name, h('small', {}, `${s.items.length} outlines · ${day(s.at)}`)), btn('Remove', async () => { await db.del('parcels', s.id); parcelSets = parcelSets.filter(x => x !== s); drawParcels(); parcelsSheet(); }, 'bad'))));
+}
+function showParcel(p, set) {
+  const rows = Object.entries(p.props).filter(([, v]) => v !== null && String(v).trim() !== '');
+  sheet(p.name || p.props[S.ownerField] || 'Property', h('p', {}, h('strong', {}, geo.fmtArea(geo.area(p.rings[0]))), p.rings.length > 1 ? ' (largest outline only)' : ' measured from the outline'),
+    h('p', { className: 'dim' }, `Tax map from ${set.name}, saved ${day(set.at)}. Approximate, not a survey.`),
+    h('div', { className: 'row' }, btn('Copy outline to my places', () => editFeature({ kind: 'area', type: 'boundary', coords: p.rings[0], notes: 'Copied from tax map property lines, not a survey' }))),
+    rows.length > 0 && h('table', {}, rows.map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, String(v))))));
+}
+
+// ---------- Survey ----------
+function surveySheet() {
+  const mode = h('select', {}, h('option', { value: 'calls' }, 'Bearings and distances (from the deed)'), h('option', { value: 'coords' }, 'Latitude and longitude of each corner'));
+  const text = h('textarea', { rows: 8 }), start = h('input', { placeholder: '40.123456, -80.123456' }), turn = h('input', { type: 'number', step: 'any', value: 0 });
+  const calls = h('div', {}, field('Starting corner (latitude, longitude)', start), h('div', { className: 'row' }, btn('Use where I am standing', () => stale() ? toast('No current GPS position') : start.value = `${fix.lat.toFixed(7)}, ${fix.lon.toFixed(7)}`)),
+    field('Turn all bearings by this many degrees (usually 0)', turn), h('p', { className: 'dim' }, 'Deeds may measure from magnetic or grid north, not true north. If the shape looks rotated against the aerial photo, adjust this.'));
+  const paint = () => { calls.hidden = mode.value !== 'calls'; text.placeholder = mode.value === 'calls' ? 'One per line:\nN 45°30\'15" E 210.5 ft\nS 44°10\'00" E 330 ft' : 'One corner per line, in order:\n40.123456, -80.123456'; };
+  mode.onchange = paint; paint();
+  sheet('Survey boundary', field('What does your survey give?', mode), calls, field('Survey lines', text), h('div', { className: 'row' }, btn('Draw it', () => {
+    const lines = text.value.split('\n').map(s => s.trim()).filter(Boolean), isCalls = mode.value === 'calls';
+    const parsed = lines.map((l, i) => { const v = isCalls ? geo.parseCall(l) : geo.parseCoord(l); if (!v) throw new Error(`Line ${i + 1} could not be read: ${l}`); return v; });
+    let pts = parsed, notes = 'Entered from survey', kind = 'area';
+    if (isCalls) {
+      const s = geo.parseCoord(start.value); if (!s) throw new Error('Enter the starting corner first.');
+      if (parsed.length < 2) throw new Error('Enter at least 2 lines.');
+      const r = geo.walkCalls(s, parsed, +turn.value || 0); pts = r.pts;
+      notes += `. The last point ends ${geo.fmtDist(r.gap)} from the start.`;
+      if (!r.closed) { kind = 'line'; toast(`These lines do not close: the end is ${geo.fmtDist(r.gap)} from the start. Check for a typo.`, 9000); }
+    }
+    if (kind === 'area' && pts.length < 3) throw new Error('Enter at least 3 corners.');
+    if (kind === 'area' && geo.selfCrosses(pts)) { toast('The outline crosses itself. Check the order of the corners.', 8000); }
+    map.fitBounds(pts, { padding: [40, 80] }); editFeature({ kind, type: 'boundary', name: 'My survey', coords: pts, notes });
+  }, 'go')));
+}
+
+// ---------- Posted signs (Vermont, 10 V.S.A. section 5201) ----------
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const plain = d => new Date(d + 'T12:00').toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+function recordingText() {
+  if (!S.recorded) return null;
+  const end = geo.addDays(S.recorded, 365), left = geo.daysBetween(today(), end);
+  return { end, left, text: left < 0 ? `Your posting recording ended on ${plain(end)}. Record it again with the town clerk.` : `Your posting recording is good through ${plain(end)}, ${left} day${left === 1 ? '' : 's'} from now.` };
+}
+let planToo = false;
+function signsSheet() {
+  const lines = live().filter(f => f.type === 'boundary' && f.kind === 'area'), rec = recordingText();
+  const pickLine = h('select', {}, lines.map(f => h('option', { value: f.id }, `${title(f)} (${size(f)})`)));
+  const plan = h('input', { type: 'checkbox', checked: planToo, onchange: () => planToo = plan.checked });
+  const date = h('input', { type: 'date', value: S.recorded, max: today(), onchange: guard(async () => { S.recorded = date.value; await saveS('recorded'); signsSheet(); }) });
+  const cal = rec && rec.left > 0 && (() => { const d = geo.addDays(S.recorded, 335), c = x => x.replace(/-/g, ''); return `https://calendar.google.com/calendar/render?${new URLSearchParams({ action: 'TEMPLATE', text: 'Record land posting with the town clerk', dates: `${c(d)}/${c(geo.addDays(d, 1))}`, details: `The current recording ends ${plain(rec.end)}.` })}`; })();
+  sheet('Posted signs',
+    h('h3', {}, 'Spacing check'), h('p', {}, 'Vermont asks for a sign at each corner and no more than 400 feet between signs.'),
+    lines.length ? [field('Boundary to check', pickLine), h('label', { className: 'c' }, plan, h('span', {}, 'Count planned signs too')), h('div', { className: 'row' }, btn('Check my signs', () => runSignCheck(features.get(pickLine.value)), 'go'))] : h('p', { className: 'warn' }, 'Add a boundary first: tap your property on the map and choose "Copy outline to my places".'),
+    h('p', { className: 'dim' }, 'This is a guide, not proof that you comply. GPS and tax map lines can each be off by many feet.'),
+    h('h3', {}, 'Yearly recording'), h('p', {}, 'Posting must be recorded with the town clerk every year and lasts 365 days.'), field('Date last recorded', date),
+    rec && h('p', { className: rec.left <= 30 ? 'warn' : '' }, rec.text), cal && h('div', { className: 'row' }, h('a', { className: 'b', href: cal, target: '_blank', rel: 'noopener' }, 'Add a reminder to Google Calendar')),
+    h('p', { className: 'dim' }, 'This app can only remind you when you open it, starting 30 days ahead. The calendar reminder works without it.'));
+}
+function runSignCheck(f) {
+  const signs = live().filter(x => x.type === 'sign' && x.kind === 'point' && (['', 'In place', 'Needs work'].includes(x.status || '') || (planToo && x.status === 'Planned')));
+  const r = geo.signCheck(f.coords, signs.map(x => x.coords[0]));
+  startSignView(f, r);
+}
+function startSignView(f, r) {
+  signLayer.clearLayers(); closeSheet(); setFollow(false);
+  for (const g of r.gaps) L.polyline(g.path, { color: '#ff1744', weight: 8, opacity: 0.75, interactive: false }).addTo(signLayer);
+  for (const c of r.bare) L.circleMarker(c, { radius: 13, color: '#ff1744', weight: 4, fillColor: '#fff', fillOpacity: 0.6, interactive: false }).addTo(signLayer);
+  map.fitBounds(f.coords, { padding: [30, 90] });
+  const more = r.gaps.reduce((s, g) => s + g.needed, 0), good = !r.gaps.length && !r.bare.length;
+  $('draw').hidden = false;
+  $('draw').replaceChildren(h('strong', {}, good ? 'No gaps found' : 'Signs are missing'),
+    h('p', {}, `${r.counted} sign${r.counted === 1 ? '' : 's'} counted along ${geo.fmtDist(r.total)} of line. `, r.gaps.length ? `Red lines: ${r.gaps.length} stretch${r.gaps.length === 1 ? '' : 'es'} over 400 ft, the longest ${geo.fmtDist(Math.max(...r.gaps.map(g => g.length)))}, needing at least ${more} more. ` : '', r.bare.length ? `Circles: ${r.bare.length} of ${r.corners.length} corners with no sign within 50 ft. ` : '', r.off.length ? `${r.off.length} sign(s) more than 75 ft from the line were not counted.` : ''),
+    h('p', { className: 'dim' }, 'A guide only, not proof that you comply.'),
+    h('div', { className: 'row' }, btn('Close', () => { signLayer.clearLayers(); $('draw').hidden = true; })));
+}
+
+// ---------- Offline map download ----------
+let stopDownload = false;
+async function offlineSheet() {
+  const saved = await db.count('tiles'), b = box(), bar = h('progress', { value: 0, max: 1, hidden: true }), msg = h('p', {});
+  const picks = MAPS.map(m => ({ m, el: h('input', { type: 'checkbox', checked: !!m.offline, onchange: () => paint() }) }));
+  const jobs = () => picks.filter(p => p.el.checked).flatMap(p => geo.tilesFor(b, 8, p.m.max).map(t => ({ m: p.m, t })));
+  const go = btn('Download this area', async () => {
+    const list = jobs(); let done = 0, bad = 0; stopDownload = false; go.disabled = true; bar.hidden = false; bar.max = list.length;
+    await stayAwake(true);
+    const work = async () => {
+      for (let j; !stopDownload && (j = list.pop());) {
+        const k = tileKey(j.m.id, ...j.t);
+        try {
+          if (!await db.has('tiles', k)) {
+            const r = await fetch(j.m.url(...j.t)); if (!r.ok || !/^image/.test(r.headers.get('content-type') || '')) throw new Error('no picture');
+            await db.put('tiles', await r.arrayBuffer(), k);
+          }
+        } catch (e) { if (e.name === 'QuotaExceededError') { stopDownload = true; msg.textContent = 'The phone is out of storage.'; } bad++; }
+        bar.value = ++done;
+      }
+    };
+    await Promise.all([1, 2, 3, 4].map(work)); go.disabled = false; stayAwake(false);
+    msg.textContent = stopDownload ? 'Stopped.' : bad ? `${bad} of ${done} map squares failed. Press download again to retry only those.` : 'Done. This area now works with no signal.';
+    msg.className = bad ? 'warn' : '';
+  }, 'go');
+  const paint = () => { const n = jobs().length; msg.textContent = n > 4000 ? 'This area is too big. Close this, zoom in, and try again.' : `${n.toLocaleString('en-US')} map squares, roughly ${Math.max(1, Math.round(n * 0.012))} MB (estimate).`; go.disabled = !n || n > 4000; };
+  paint();
+  sheet('Offline maps', h('p', {}, 'Saves the area now showing on the map. Do this on Wi-Fi before you go.'),
+    picks.map(p => h('label', { className: 'c' }, p.el, h('span', {}, p.m.name))), msg, bar, h('div', { className: 'row' }, go),
+    h('p', { className: 'dim' }, `${saved.toLocaleString('en-US')} map squares are saved on this device.`),
+    saved > 0 && h('div', { className: 'row' }, btn('Remove saved maps', () => confirmSheet('Remove saved maps?', 'Pins, photos and property lines are kept. You will need signal to download maps again.', 'Remove', async () => { await db.clear('tiles'); drawBase(); offlineSheet(); }, offlineSheet), 'bad')));
+  onClose = () => { stopDownload = true; };
+}
+
+// ---------- Backup ----------
+const b64 = buf => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1] || ''); r.onerror = () => no(r.error); r.readAsDataURL(new Blob([buf])); });
+const unb64 = async s => (await fetch('data:application/octet-stream;base64,' + s)).arrayBuffer();
+function download(parts, name, type) {
+  const u = URL.createObjectURL(new Blob(parts, { type })); const a = h('a', { href: u, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000);
+}
+const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
+async function backup() {
+  const photos = await db.all('photos'), started = now(), parts = [`{"app":"land-map","version":1,"made":${JSON.stringify(started)},"types":${JSON.stringify(S.types)},"recorded":${JSON.stringify(S.recorded)},"features":${JSON.stringify([...features.values()])},"parcels":${JSON.stringify(parcelSets)},"photos":[`];
+  for (let i = 0; i < photos.length; i++) { const p = photos[i]; parts.push((i ? ',' : '') + JSON.stringify({ ...p, data: p.data ? await b64(p.data) : undefined })); }
+  parts.push(']}');
+  download(parts, `land-map-backup-${stamp()}.json`, 'application/json');
+  S.lastBackup = started; await saveS('lastBackup'); toast('Backup saved to Downloads. Copy it to Google Drive or your computer.', 7000);
+}
+// Merge: for each item, the most recently changed copy wins. Check logs are combined.
+async function restore(file) {
+  let j; try { j = JSON.parse(await file.text()); } catch { throw new Error('This is not a complete backup file.'); }
+  if (j.app !== 'land-map' || !Array.isArray(j.features) || !Array.isArray(j.photos)) throw new Error('This is not a Land Map backup.');
+  if (j.version > 1) throw new Error('This backup was made by a newer version of the app.');
+  const okShape = f => typeof f?.id === 'string' && typeof f.updated === 'string' && (f.deleted || (['point', 'line', 'area'].includes(f.kind) && f.coords?.length && f.coords.every(p => Array.isArray(p) && p.every(Number.isFinite))));
+  if (!j.features.every(okShape)) throw new Error('This backup is damaged. Nothing was changed.');
+  let n = 0;
+  for (const f of j.features) {
+    const mine = features.get(f.id), newer = !mine || f.updated > mine.updated, v = newer ? f : mine;
+    if (!v.deleted && mine && !mine.deleted && !f.deleted)
+      v.checks = [...new Map([...(mine.checks || []), ...(f.checks || [])].map(c => [c.at, c])).values()].sort((a, b) => a.at.localeCompare(b.at));
+    if (newer) n++;
+    if (f.deleted && newer) await db.removeFeature(f.id);
+    await db.put('features', v); features.set(v.id, v);
+  }
+  for (const p of j.photos) {
+    const owner = features.get(p.featureId), mine = await db.get('photos', p.id);
+    if (!owner || owner.deleted || mine?.deleted || (mine && !p.deleted)) continue;
+    await db.put('photos', p.deleted ? p : { ...p, data: await unb64(p.data) });
+  }
+  for (const t of j.types || []) if (!types().some(x => x.id === t.id)) S.types.push(t);
+  await saveS('types');
+  if (/^\d{4}-\d\d-\d\d$/.test(j.recorded || '') && j.recorded > S.recorded) { S.recorded = j.recorded; await saveS('recorded'); }
+  for (const s of j.parcels || []) if (!parcelSets.some(x => x.id === s.id)) { await db.put('parcels', s); parcelSets.push(s); }
+  if (Array.isArray(j.view)) { map.setView([j.view[0], j.view[1]], j.view[2]); }
+  drawFeatures(); drawParcels(); toast(`Backup merged. ${n} place${n === 1 ? "" : "s"} added or updated.`, 6000);
+}
+function importSheet(items) {
+  const n = k => items.filter(i => i.kind === k).length, sel = h('select', {}, types().filter(t => t.kinds.includes('point') || t.kinds.includes('area')).map(t => h('option', { value: t.id }, `${t.icon} ${t.name}`))); sel.value = 'other';
+  sheet('Import', h('p', {}, `Found ${n('point')} pins, ${n('line')} lines and ${n('area')} areas.`), field('Save them all as', sel), h('p', { className: 'dim' }, 'You can change the type of each one later.'),
+    h('div', { className: 'row' }, btn('Cancel', closeSheet), btn('Import', async () => {
+      for (const i of items) { const f = { id: uid(), kind: i.kind, type: sel.value, name: i.name, notes: i.notes, species: '', status: '', checks: [], coords: i.rings[0], created: now(), updated: now(), how: 'imported' }; await db.put('features', f); features.set(f.id, f); }
+      drawFeatures(); map.fitBounds(L.latLngBounds(items.flatMap(i => i.rings[0])), { maxZoom: 17 }); closeSheet(); toast(`${items.length} places imported`);
+    }, 'go')));
+}
+
+// ---------- More ----------
+async function moreSheet() {
+  const e = await navigator.storage?.estimate?.() || {}, kept = await navigator.storage?.persisted?.();
+  const rf = h('input', { type: 'file', hidden: true, onchange: guard(async () => { await restore(rf.files[0]); moreSheet(); }) });
+  const im = h('input', { type: 'file', hidden: true, onchange: guard(async () => importSheet(readFile(await im.files[0].text()))) });
+  sheet('More',
+    h('div', { className: 'row' }, btn('Offline maps', offlineSheet), btn('Property lines', parcelsSheet)), h('div', { className: 'row' }, btn('Survey boundary', surveySheet), btn('Posted signs', signsSheet)), h('div', { className: 'row' }, btn('Pin and area types', typesSheet)),
+    h('h3', {}, 'Backup'), h('p', { className: needsBackup() ? 'warn' : 'dim' }, S.lastBackup ? `Last backup: ${when(S.lastBackup)}.` : 'No backup has been made on this device.', needsBackup() ? ' You have changes that are not backed up.' : ''),
+    h('p', { className: 'dim' }, 'Your places and photos exist only on this device. Clearing Chrome data or losing the phone erases them. Keep a backup somewhere else.'), rf, im,
+    h('div', { className: 'row' }, btn('Back up everything', async () => { await backup(); moreSheet(); }, 'go')), h('div', { className: 'row' }, btn('Merge a backup from another device', () => rf.click())),
+    h('h3', {}, 'Use with other apps'), h('p', { className: 'dim' }, 'These files leave out photos. The backup includes them.'),
+    h('div', { className: 'row' }, btn('Export GPX', () => download([toGPX(live(), typeName)], `land-map-${stamp()}.gpx`, 'application/gpx+xml')), btn('Export KML', () => download([toKML(live(), typeName)], `land-map-${stamp()}.kml`, 'application/vnd.google-earth.kml+xml')), btn('Import GPX or KML', () => im.click())),
+    h('h3', {}, 'Storage'), h('p', { className: 'dim' }, `Using about ${Math.round((e.usage || 0) / 1e6)} MB. `, kept ? 'Android will not clear it automatically.' : 'Android may clear it if space runs low. Installing the app from the Chrome menu helps.'));
+}
+const needsBackup = () => [...features.values()].some(f => !S.lastBackup || f.updated > S.lastBackup);
+function typesSheet() {
+  const name = h('input', { maxLength: 40, placeholder: 'For example, Beehive' }), icon = h('input', { maxLength: 8, placeholder: 'One emoji, such as 🐝' }), color = h('input', { type: 'color', value: '#00695c' }), chk = h('input', { type: 'checkbox' });
+  sheet('Pin and area types', h('h3', {}, 'Add your own'), field('Name', name), field('Icon', icon), field('Color ', color), h('label', { className: 'c' }, chk, h('span', {}, 'Keep a check history')),
+    h('div', { className: 'row' }, btn('Add type', async () => { if (!name.value.trim()) throw new Error('Give it a name.'); S.types.push({ id: 'my-' + uid(), name: name.value.trim(), icon: icon.value.trim() || '📍', color: color.value, kinds: ['point', 'line', 'area'], check: chk.checked }); await saveS('types'); toast('Type added'); typesSheet(); }, 'go')),
+    S.types.length > 0 && h('h3', {}, 'Your types'), S.types.map(t => { const n = live().filter(f => f.type === t.id).length; return h('div', { className: 'item' }, h('i', {}, t.icon), h('span', {}, t.name, h('small', {}, `${n} in use`)), n ? null : btn('Remove', async () => { S.types = S.types.filter(x => x !== t); await saveS('types'); typesSheet(); }, 'bad')); }));
+}
+
+// ---------- Start ----------
+const go = { pin: pinSheet, measure: () => { stopPick(); startDraw(); }, list: listSheet, layers: layersSheet, more: moreSheet };
+$('bar').onclick = guard(e => { const k = e.target.closest('button')?.dataset.go; if (!k) return; if (drawing?.pts.length && k !== 'layers') return toast('Save or close the measurement first'); if (drawing) stopDraw(); if (picking) stopPick(); return go[k](); });
+guard(async () => {
+  for (const k of Object.keys(S)) { const v = await db.get('settings', k); if (v !== undefined) S[k] = v; }
+  features = new Map((await db.all('features')).map(f => [f.id, f])); parcelSets = await db.all('parcels');
+  if (S.view) map.setView([S.view[0], S.view[1]], S.view[2]);
+  drawBase(); drawParcels(); drawFeatures(); startGPS();
+  const rec = recordingText();
+  if (rec && rec.left <= 30) toast(rec.text, 9000);
+  const old = !S.lastBackup || Date.now() - new Date(S.lastBackup) > 14 * 864e5;
+  if (!(rec && rec.left <= 30) && live().length > 4 && old && needsBackup()) toast('It has been a while since your last backup. See More.', 6000);
+  navigator.storage?.persist?.();
+  if ('serviceWorker' in navigator) await navigator.serviceWorker.register('sw.js');
+  document.body.dataset.ready = '1';
+})();
