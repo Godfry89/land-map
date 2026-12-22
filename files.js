@@ -97,13 +97,18 @@ function readGeoJSON(j) {
   return out;
 }
 
+// Turn one record from a map server into items, keeping only the wanted fields under plain names.
+export function shapeOf(f, fields) {
+  const flip = r => r.map(p => [p[1], p[0]]), a = f.attributes || {};
+  const props = fields ? Object.fromEntries(Object.entries(fields).map(([k, n]) => [n, a[k]])) : a;
+  return f.geometry.rings ? [item('area', f.geometry.rings.map(flip), '', '', props)] : f.geometry.paths.map(s => item('line', [flip(s)], '', '', {}));
+}
 // Most state and county GIS offices publish parcels as an "ArcGIS REST" layer. Given that
 // layer's address, download the parcels inside the box b.
 export async function fetchParcels(url, b, fields, onProgress = () => {}) {
   const base = url.trim().split('?')[0].replace(/\/(query)?\/?$/, '');
   if (!/^https:\/\/.+\/(MapServer|FeatureServer)\/\d+$/i.test(base))
     throw new Error('The address should start with https:// and end in MapServer/ or FeatureServer/ and a number, such as .../MapServer/0');
-  const rename = a => fields ? Object.fromEntries(Object.entries(fields).map(([k, n]) => [n, a[k]])) : a;
   const out = [], seen = new Set();
   let got = 0;
   for (let page = 0; page < 40; page++) {
@@ -125,9 +130,7 @@ export async function fetchParcels(url, b, fields, onProgress = () => {}) {
       const key = JSON.stringify(shape[0].slice(0, 4)) + JSON.stringify(f.attributes);
       if (seen.has(key)) continue;
       seen.add(key); fresh++;
-      const flip = r => r.map(p => [p[1], p[0]]);
-      if (f.geometry.rings) out.push(item('area', shape.map(flip), '', '', rename(f.attributes || {})));
-      else for (const s of shape) out.push(item('line', [flip(s)], '', '', {}));
+      out.push(...shapeOf(f, fields));
     }
     onProgress(out.length);
     if (!j.exceededTransferLimit) return { items: out, complete: true };

@@ -19,6 +19,7 @@ export const STATES = {
       url: 'https://services1.arcgis.com/BkFxaEFNwHqX3tAw/ArcGIS/rest/services/FS_VCGI_OPENDATA_Cadastral_VTPARCELS_poly_standardized_parcels_SP_v1/FeatureServer/0',
       fields: { OWNER1: 'Owner', OWNER2: 'Second owner', E911ADDR: 'Address', DESCPROP: 'Description', ACRESGL: 'Acres on tax list', SPAN: 'SPAN', TNAME: 'Town', GLYEAR: 'Tax list year' }
     }],
+    find: { id: 'SPAN', address: 'E911ADDR', town: 'TNAME' }, idName: 'SPAN',
     signs: { feet: 400, corners: true, recording: true, rule: 'Vermont asks for a sign at each corner and no more than 400 feet between signs.', law: 'https://legislature.vermont.gov/statutes/section/10/119/05201' }
   },
   NH: {
@@ -31,6 +32,7 @@ export const STATES = {
       // Some towns have only loose lines instead of whole parcels.
       { url: 'https://nhgeodata.unh.edu/hosting/rest/services/Hosted/CAD_ParcelMosaic/FeatureServer/2', fields: {} }
     ],
+    find: { id: 'displayid', address: 'streetaddress', town: 'town' }, idName: 'parcel number',
     signs: { feet: 300, gates: true, rule: 'New Hampshire asks for signs no more than 100 yards (300 feet) apart on all sides, and at gates, bars and commonly used entrances. Letters must be at least 2 inches tall, and each sign needs the name and address of the owner or lessee.', law: 'https://www.gc.nh.gov/rsa/html/LXII/635/635-4.htm' }
   }
 };

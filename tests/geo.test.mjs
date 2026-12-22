@@ -52,3 +52,16 @@ test('each state uses its own photo', () => {
   const u = (lat, lon, z) => MAPS[0].url(z, ...g.tileXY(lat, lon, z));
   assert.match(u(44.94, -72.21, 17), /vcgi/); assert.match(u(43.2, -71.54, 17), /unh\.edu/); assert.match(u(43.2, -71.54, 9), /nationalmap/);
 });
+
+import { parseSearch, whereFor, matches } from '../search.js';
+test('address search', () => {
+  const q = parseSearch('12 Main Street, Barton, VT 05822'); assert.deepEqual([q.number, q.words, q.town, q.state], ['12', ['MAIN'], 'BARTON', 'VT']);
+  const r = parseSearch('25 summer st lancaster nh'); assert.deepEqual([r.number, r.words, r.town, r.state], ['25', ['SUMMER'], 'LANCASTER', 'NH']);
+  assert.equal(parseSearch('00000000000').span, '000-000-00000'); assert.equal(parseSearch('000-000-00000').span, '000-000-00000');
+  assert.deepEqual(parseSearch('Old-Mill Rd').words, ['OLD', 'MILL']);
+  const p = (Address, Town, more) => ({ props: { Address, Town, ...more } });
+  assert.ok(matches(p('025 SUMMER ST', 'LANCASTER'), r)); assert.ok(!matches(p('125 SUMMER ST', 'LANCASTER'), r)); assert.ok(!matches(p('25 SUMMER ST', 'Lebanon'), r));
+  assert.ok(matches(p('40 OLD-MILL', 'X'), parseSearch('40 Old Mill Road'))); assert.ok(matches(p('40 OLDMILL RD', 'X'), parseSearch('40 Old Mill Road')));
+  assert.ok(matches(p('', 'CONCORD', { 'Parcel number': '13744' }), parseSearch('13744')));
+  assert.ok(!whereFor('NH', parseSearch("1 O'Neil' OR 1=1 --")).replace(/'[^']*'/g, '').includes('1=1'));
+});

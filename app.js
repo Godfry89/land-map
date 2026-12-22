@@ -2,6 +2,8 @@ import * as geo from './geo.js';
 import * as db from './db.js';
 import { toGPX, toKML, readFile, fetchParcels } from './files.js';
 import { TYPES, DRAW, SPECIES, STATUSES } from './config.js';
+import { OUTLINES } from './outlines.js';
+import { parseSearch, matches, searchState } from './search.js';
 import { STATES, stateAt, MAPS, CREDIT, START_VIEW } from './states.js';
 
 const $ = id => document.getElementById(id);
@@ -37,7 +39,7 @@ function guard(fn) {
 }
 
 // ---------- State ----------
-const S = { map: MAPS[0].id, names: true, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, recorded: '' };
+const S = { map: MAPS[0].id, names: true, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, recorded: '', state: '' };
 let features = new Map(), parcelSets = [], fix = null, follow = false, target = null, heading = null;
 const saveS = k => db.put('settings', S[k], k);
 const types = () => [...TYPES, ...S.types];
@@ -55,9 +57,10 @@ const map = L.map('map', { zoomControl: false, maxZoom: 20, minZoom: 4, tapHold:
 map.attributionControl.setPrefix(false);
 L.control.scale({ metric: false, position: 'bottomleft' }).addTo(map);
 map.createPane('parcels').style.zIndex = 350;
+map.createPane('shade').style.zIndex = 360;
 const parcelCanvas = L.canvas({ pane: 'parcels', padding: 0.3 });
 const parcelLayer = L.layerGroup().addTo(map), ownerLayer = L.layerGroup().addTo(map);
-const shapeLayer = L.layerGroup().addTo(map), pinLayer = L.layerGroup().addTo(map), meLayer = L.layerGroup().addTo(map), drawLayer = L.layerGroup().addTo(map), signLayer = L.layerGroup().addTo(map);
+const shapeLayer = L.layerGroup().addTo(map), pinLayer = L.layerGroup().addTo(map), meLayer = L.layerGroup().addTo(map), drawLayer = L.layerGroup().addTo(map), signLayer = L.layerGroup().addTo(map), shadeLayer = L.layerGroup().addTo(map), foundLayer = L.layerGroup().addTo(map);
 
 const tileKey = (id, z, x, y) => `${id}/${z}/${x}/${y}`;
 // Use the downloaded copy of each map square if there is one, or the internet if not.
@@ -79,6 +82,16 @@ function drawBase() {
   base?.remove();
   const src = MAPS.find(m => m.id === S.map) || MAPS[0];
   base = new StoredTiles({ src, maxNativeZoom: src.max, maxZoom: 20, attribution: CREDIT }).addTo(map);
+}
+// Single-state view: cover everything outside the chosen state. Pins stay visible.
+function drawShade() {
+  shadeLayer.clearLayers();
+  if (OUTLINES[S.state]) L.polygon([[[-85, -400], [-85, 400], [85, 400], [85, -400]], ...OUTLINES[S.state]], { pane: 'shade', stroke: true, color: '#1f3a2a', weight: 2, fillColor: '#e9ece1', fillOpacity: 0.93, interactive: false }).addTo(shadeLayer);
+}
+async function chooseState(st) {
+  S.state = st; await saveS('state'); drawShade(); drawOwners();
+  const c = map.getCenter();
+  if (st && stateAt(c.lat, c.lng) !== st) { setFollow(false); map.fitBounds(L.latLngBounds(OUTLINES[st].flat())); }
 }
 function pinIcon(f) {
   const t = typeOf(f.type);
@@ -121,7 +134,7 @@ function drawOwners() {
     const name = p.props[S.ownerField] || (S.ownerField === 'Owner' && p.props.Address) || (S.ownerField === 'name' && p.name);
     if (!name || p.kind !== 'area') continue;
     const c = L.latLngBounds(p.rings[0]).getCenter();
-    if (!v.contains(c) || ++n > 120) continue;
+    if (!v.contains(c) || (S.state && stateAt(c.lat, c.lng) !== S.state) || ++n > 120) continue;
     L.tooltip({ permanent: true, direction: 'center', className: 'own', pane: 'tooltipPane' }).setLatLng(c).setContent(h('span', {}, String(name))).addTo(ownerLayer);
   }
 }
@@ -131,6 +144,7 @@ map.on('click', e => {
   const p = [e.latlng.lat, e.latlng.lng];
   if (drawing) return addVertex(p);
   if (picking) return;
+  if (S.state && stateAt(...p) !== S.state) return;
   if (S.parcels) for (const set of parcelSets) for (const q of set.items)
     if (q.kind === 'area' && geo.inRings(p, q.rings)) return showParcel(q, set);
 });
@@ -228,7 +242,7 @@ function pinSheet() {
     h('div', { className: 'row' }, btn('Pick a spot on the map', () => pick('Move the map until the cross is on the spot', p => editFeature({ kind: 'point', coords: [p], how: 'placed on the map' })))));
 }
 function pick(text, done) {
-  signLayer.clearLayers(); closeSheet(); picking = done; setFollow(false); $('cross').hidden = false; $('draw').hidden = false;
+  signLayer.clearLayers(); foundLayer.clearLayers(); closeSheet(); picking = done; setFollow(false); $('cross').hidden = false; $('draw').hidden = false;
   $('draw').replaceChildren(h('p', {}, text), h('div', { className: 'row' }, btn('Cancel', stopPick), btn('Use this spot', () => { const c = map.getCenter(), f = picking; stopPick(); f([c.lat, c.lng]); }, 'go')));
 }
 function stopPick() { picking = null; $('cross').hidden = true; $('draw').hidden = true; }
@@ -341,7 +355,7 @@ function drawSheet() {
     h('p', { className: 'dim' }, 'To change something already drawn, tap it on the map and choose Edit shape.'));
 }
 function startDraw(edit, want = {}) {
-  signLayer.clearLayers(); closeSheet(); setFollow(false);
+  signLayer.clearLayers(); foundLayer.clearLayers(); closeSheet(); setFollow(false);
   drawing = { pts: edit ? edit.coords.map(p => [...p]) : [], area: (edit || want).kind === 'area', edit, want, past: [] };
   if (edit) map.fitBounds(edit.coords, { padding: [40, 160] });
   drawFeatures(); paintDraw();
@@ -422,6 +436,7 @@ function layersSheet() {
     parcelSets.length ? [check('Show property lines', S.parcels, async v => { S.parcels = v; await saveS('parcels'); drawParcels(); }),
       fields.size ? [check('Show a label on each property when zoomed in', S.owners, async v => { S.owners = v; await saveS('owners'); drawOwners(); }), field('Label to show (often the owner)', own)] : null]
       : [h('p', { className: 'dim' }, 'None added yet.'), h('div', { className: 'row' }, btn('Add property lines', parcelsSheet))],
+    h('h3', {}, 'State to show'), [['', 'Vermont and New Hampshire'], ...Object.entries(STATES).map(([k, v]) => [k, v.name + ' only'])].map(([k, t]) => h('label', { className: 'c' }, h('input', { type: 'radio', name: 'st', checked: S.state === k, onchange: guard(() => chooseState(k)) }), h('span', {}, t))),
     h('h3', {}, 'Map'), MAPS.map(m => h('label', { className: 'c' }, h('input', { type: 'radio', name: 'm', checked: S.map === m.id, onchange: guard(async () => { S.map = m.id; await saveS('map'); drawBase(); }) }), h('span', {}, m.name))));
 }
 
@@ -445,7 +460,8 @@ function parcelsSheet() {
   const get = btn('Download lines for the map in view', () => busy(get, async () => {
     const b = box(), at = i => i / 6;
     const here = new Set([0, 1, 2, 3, 4, 5, 6].flatMap(i => [0, 1, 2, 3, 4, 5, 6].map(j => stateAt(b.south + (b.north - b.south) * at(i), b.west + (b.east - b.west) * at(j)))));
-    const near = Object.keys(STATES).filter(k => here.has(k)).map(k => STATES[k]);
+    const near = Object.keys(STATES).filter(k => here.has(k) && (!S.state || S.state === k)).map(k => STATES[k]);
+    if (!near.length && S.state) throw new Error(`This view is outside ${STATES[S.state].name}. Move the map, or choose both states in Filter.`);
     if (!near.length) throw new Error('Only Vermont and New Hampshire are built in. For another state, use a map server address or a file below.');
     let added = 0, failed = [], partial = false;
     for (const st of near) try {
@@ -479,6 +495,55 @@ function showParcel(p, set) {
     h('div', { className: 'row' }, btn('Copy outline to my places', () => editFeature({ kind: 'area', type: 'boundary', coords: p.rings[0], notes: 'Copied from tax map property lines, not a survey' }))),
     rows.length > 0 && h('table', {}, rows.map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, String(v))))));
 }
+
+// ---------- Find a property ----------
+let findText = '';
+function findSheet() {
+  const q = h('input', { type: 'search', value: findText, placeholder: '12 Main St, Barton', enterKeyHint: 'search', ariaLabel: 'Address, SPAN or parcel number', onkeydown: e => { if (e.key === 'Enter') { q.blur(); go.click(); } } });
+  const st = h('select', {}, h('option', { value: '' }, 'Vermont and New Hampshire'), Object.entries(STATES).map(([k, v]) => h('option', { value: k }, v.name))); st.value = S.state;
+  const out = h('div');
+  const row = p => h('button', { className: 'item', onclick: guard(() => showFound(p)) }, h('i', {}, '🏠'), h('span', {}, p.props.Address || p.name || 'No address listed', h('small', {}, [p.props.Town, p.props.SPAN || p.props['Parcel number'], p.rings && geo.fmtArea(geo.area(p.rings[0]))].filter(Boolean).join(' · '))));
+  const go = btn('Search', async () => {
+    findText = q.value; const spot = geo.parseCoord(q.value); if (spot) { closeSheet(); setFollow(false); return map.setView(spot, 17); }
+    const w = parseSearch(q.value), pickSt = w.span ? 'VT' : w.state || st.value;
+    if (!w.span && !w.words.length && !/\d/.test(w.id)) throw new Error('Type an address, a SPAN or a parcel number.');
+    const saved = parcelSets.flatMap(s => s.items).filter(p => p.kind === 'area' && matches(p, w));
+    const seen = new Set(), key = p => `${p.props.Town}|${p.props.SPAN || p.props['Parcel number'] || ''}|${p.props.Address}|${p.rings[0][0]}`;
+    const list = ps => ps.filter(p => !seen.has(key(p)) && seen.add(key(p))).map(row);
+    out.replaceChildren(...list(saved), h('p', { className: 'dim' }, 'Searching state records…')); go.disabled = true;
+    try {
+      const states = pickSt ? [pickSt] : Object.keys(STATES);
+      const got = await Promise.allSettled(states.map(k => searchState(k, w)));
+      out.lastChild.remove();
+      let away = false, more = false, bad = [];
+      got.forEach((g, i) => {
+        if (g.status === 'rejected') { console.error(g.reason); return bad.push(STATES[states[i]].name); }
+        away ||= g.value.anyTown && g.value.items.length > 0; more ||= g.value.more; out.append(...list(g.value.items));
+      });
+      if (away) out.prepend(h('p', { className: 'dim' }, `Nothing matched in ${w.town.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase())}, so other towns are shown. Mailing towns can differ from the town the land is in.`));
+      if (more) out.append(h('p', { className: 'dim' }, 'There are more matches. Add the town to narrow it down.'));
+      if (bad.length) out.append(h('p', { className: 'warn' }, `Could not reach ${bad.join(' or ')} records${seen.size ? '' : ', and nothing saved on this phone matches'}. Searching beyond saved property lines needs signal.`));
+      else if (!seen.size) out.append(h('p', {}, 'Nothing found. Try just the number and street name, or the SPAN from a tax bill. Some properties have no address in the state records.'));
+    } finally { go.disabled = false; }
+  }, 'go');
+  sheet('Find a property', field('Address, SPAN or parcel number', q), field('Look in', st), h('div', { className: 'row' }, go), out,
+    h('p', { className: 'dim' }, 'SPAN is the property number on a Vermont tax bill. New Hampshire uses a parcel number, which can repeat from town to town. With no signal, only property lines saved on this phone are searched.'));
+  q.focus();
+}
+async function showFound(p) {
+  const b = L.latLngBounds(p.rings[0]), c = b.getCenter(), at = stateAt(c.lat, c.lng);
+  if (S.state && at && at !== S.state) { await chooseState(''); toast('Now showing both states'); }
+  setFollow(false); foundLayer.clearLayers();
+  const line = L.polygon(p.rings, { color: '#00e5ff', weight: 5, fillOpacity: 0.12 }).addTo(foundLayer);
+  const set = parcelSets.find(s => s.items.includes(p)) || { name: 'state tax map records', at: now(), found: true };
+  line.on('click', e => { if (drawing || picking) return; L.DomEvent.stop(e); showParcel(p, set); });
+  closeSheet(); map.fitBounds(b, { maxZoom: 18, padding: [40, 90] });
+  $('draw').hidden = false;
+  $('draw').replaceChildren(h('strong', {}, p.props.Address || p.name || 'Property'), h('div', { className: 'dim' }, [p.props.Town, geo.fmtArea(geo.area(p.rings[0]))].filter(Boolean).join(' · ')),
+    h('div', { className: 'row' }, btn('Details', () => showParcel(p, set)), btn('Take me there', () => { clearFound(); navigateTo({ kind: 'point', coords: [[c.lat, c.lng]], name: p.props.Address || 'Property' }); }), btn('Close', clearFound)));
+}
+function clearFound() { foundLayer.clearLayers(); $('draw').hidden = true; }
+$('find').onclick = guard(() => { if (drawing?.pts.length) return toast('Save or close your drawing first'); if (drawing) stopDraw(); if (picking) stopPick(); clearFound(); findSheet(); });
 
 // ---------- Survey ----------
 function surveySheet() {
@@ -542,7 +607,7 @@ function runSignCheck(f, rule) {
   startSignView(f, r, rule);
 }
 function startSignView(f, r, rule) {
-  signLayer.clearLayers(); closeSheet(); setFollow(false);
+  signLayer.clearLayers(); foundLayer.clearLayers(); closeSheet(); setFollow(false);
   for (const g of r.gaps) L.polyline(g.path, { color: '#ff1744', weight: 8, opacity: 0.75, interactive: false }).addTo(signLayer);
   for (const c of [...r.bare, ...r.gates]) L.circleMarker(c, { radius: 13, color: '#ff1744', weight: 4, fillColor: '#fff', fillOpacity: 0.6, interactive: false }).addTo(signLayer);
   map.fitBounds(f.coords, { paddingTopLeft: [30, 50], paddingBottomRight: [30, 300] });
@@ -668,7 +733,7 @@ guard(async () => {
   for (const k of Object.keys(S)) { const v = await db.get('settings', k); if (v !== undefined) S[k] = v; }
   features = new Map((await db.all('features')).map(f => [f.id, f])); parcelSets = await db.all('parcels');
   if (S.view) map.setView([S.view[0], S.view[1]], S.view[2]);
-  drawBase(); drawParcels(); drawFeatures(); startGPS();
+  drawBase(); drawShade(); drawParcels(); drawFeatures(); startGPS();
   const rec = recordingText();
   if (rec && rec.left <= 30) toast(rec.text, 9000);
   const old = !S.lastBackup || Date.now() - new Date(S.lastBackup) > 14 * 864e5;

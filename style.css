@@ -13,7 +13,8 @@ html,body{margin:0;height:100%;overflow:hidden;font:16px/1.4 system-ui,Roboto,sa
 #nav div:nth-child(2){flex:1;min-width:0}
 #draw{bottom:calc(74px + env(safe-area-inset-bottom))}
 #draw strong{font-size:19px}
-#locate{position:fixed;right:12px;bottom:calc(84px + env(safe-area-inset-bottom));width:52px;height:52px;border-radius:50%;border:0;background:var(--paper);font-size:26px;box-shadow:0 2px 8px #0005;z-index:900}
+#find,#locate{position:fixed;right:12px;bottom:calc(84px + env(safe-area-inset-bottom));width:52px;height:52px;border-radius:50%;border:0;background:var(--paper);font-size:26px;box-shadow:0 2px 8px #0005;z-index:900}
+#find{bottom:calc(146px + env(safe-area-inset-bottom));font-size:22px}
 #locate.on{background:#1565c0;color:#fff}
 #cross{position:fixed;left:50%;top:calc((100% - 64px - env(safe-area-inset-bottom))/2);width:36px;height:36px;transform:translate(-50%,-50%);z-index:890;pointer-events:none;background:linear-gradient(#fff,#fff) center/36px 5px no-repeat,linear-gradient(#fff,#fff) center/5px 36px no-repeat}
 #cross:after{content:"";position:absolute;inset:0;background:linear-gradient(#d50000,#d50000) center/34px 2px no-repeat,linear-gradient(#d50000,#d50000) center/2px 34px no-repeat}
