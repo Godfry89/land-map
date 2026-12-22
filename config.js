@@ -1,4 +1,5 @@
-// The easiest file to customize: pin types, statuses and map sources.
+// The easiest file to customize: pin types, trees and statuses.
+// Maps, property lines and posting rules for each state are in states.js.
 // Types can also be added inside the app (More > Pin and area types).
 export const TYPES = [
   // id, name, icon, color, kinds it is offered for, whether it gets "last checked"
@@ -33,23 +34,3 @@ export const DRAW = [
 ];
 export const SPECIES = ['Black locust', 'Apple', 'Pear', 'Peach', 'Pecan', 'Walnut', 'Chestnut', 'Oak', 'Redwood'];
 export const STATUSES = ['Planned', 'In place', 'Needs work', 'Missing', 'Removed'];
-
-const usgs = s => (z, x, y) => `https://basemap.nationalmap.gov/arcgis/rest/services/${s}/MapServer/tile/${z}/${y}/${x}`;
-const vermont = s => (z, x, y) => `https://maps.vcgi.vermont.gov/arcgis/rest/services/EGC_services/${s}/ImageServer/tile/${z}/${y}/${x}`;
-// All are government maps. "max" is the closest zoom that is downloaded.
-// "offline" maps are ticked to start with on the Offline maps screen.
-export const MAPS = [
-  { id: 'vt-aerial', name: 'Vermont aerial photo (sharpest)', max: 18, url: vermont('IMG_VCGI_CLR_WM_CACHE'), offline: true },
-  { id: 'vt-ground', name: 'Bare ground shape (shows old roads, walls, streams)', max: 17, url: vermont('IMG_VCGI_LIDARHILLSHD_WM_CACHE_v1'), offline: true },
-  { id: 'topo', name: 'Topographic', max: 16, url: usgs('USGSTopo'), offline: true },
-  { id: 'aerial', name: 'U.S. aerial photo (outside Vermont)', max: 16, url: usgs('USGSImageryOnly') }
-];
-export const CREDIT = 'Maps: VCGI, USGS';
-export const START_VIEW = [44.0, -72.7, 8];
-
-// Vermont's statewide parcel layer. "fields" limits what is saved to the phone.
-export const PARCELS = {
-  url: 'https://services1.arcgis.com/BkFxaEFNwHqX3tAw/ArcGIS/rest/services/FS_VCGI_OPENDATA_Cadastral_VTPARCELS_poly_standardized_parcels_SP_v1/FeatureServer/0',
-  fields: { OWNER1: 'Owner', OWNER2: 'Second owner', E911ADDR: 'Address', DESCPROP: 'Description', ACRESGL: 'Acres on tax list', SPAN: 'SPAN', TNAME: 'Town', GLYEAR: 'Tax list year' },
-  label: 'Owner'
-};

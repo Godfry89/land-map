@@ -41,3 +41,14 @@ test('sign spacing on a 1,320 ft square', () => {
   r = g.signCheck(ring, [...full, g.offset(o, 45, 300)]); assert.equal(r.off.length, 1);
 });
 test('recording date', () => { assert.equal(g.addDays('2026-12-22', 365), '2027-12-22'); assert.equal(g.addDays('2027-12-22', 365), '2028-12-21'); assert.equal(g.daysBetween('2027-03-01', '2027-04-01'), 31); });
+
+import { stateAt, MAPS } from '../states.js';
+test('state lookup', () => {
+  const VT = [[44.94, -72.21], [44.48, -73.21], [43.65, -72.33], [42.85, -72.6], [44.42, -72.02]], NH = [[45.05, -71.39], [44.49, -71.565], [43.70, -72.28], [42.93, -72.28], [43.06, -70.77], [43.64, -72.25]];
+  VT.forEach(p => assert.equal(stateAt(...p), 'VT', String(p))); NH.forEach(p => assert.equal(stateAt(...p), 'NH', String(p)));
+  [[42.36, -71.06], [43.66, -70.26], [44.7, -73.5], [45.5, -73.57]].forEach(p => assert.equal(stateAt(...p), null, String(p)));
+});
+test('each state uses its own photo', () => {
+  const u = (lat, lon, z) => MAPS[0].url(z, ...g.tileXY(lat, lon, z));
+  assert.match(u(44.94, -72.21, 17), /vcgi/); assert.match(u(43.2, -71.54, 17), /unh\.edu/); assert.match(u(43.2, -71.54, 9), /nationalmap/);
+});

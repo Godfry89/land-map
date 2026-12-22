@@ -1,7 +1,8 @@
 import * as geo from './geo.js';
 import * as db from './db.js';
 import { toGPX, toKML, readFile, fetchParcels } from './files.js';
-import { TYPES, DRAW, SPECIES, STATUSES, MAPS, CREDIT, START_VIEW, PARCELS } from './config.js';
+import { TYPES, DRAW, SPECIES, STATUSES } from './config.js';
+import { STATES, stateAt, MAPS, CREDIT, START_VIEW } from './states.js';
 
 const $ = id => document.getElementById(id);
 // Build page elements. Text always goes in as text, never as HTML.
@@ -36,7 +37,7 @@ function guard(fn) {
 }
 
 // ---------- State ----------
-const S = { map: MAPS[0].id, names: true, parcels: true, owners: false, ownerField: PARCELS.label, hidden: [], types: [], parcelUrl: PARCELS.url, view: null, lastBackup: null, recorded: '' };
+const S = { map: MAPS[0].id, names: true, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, recorded: '' };
 let features = new Map(), parcelSets = [], fix = null, follow = false, target = null, heading = null;
 const saveS = k => db.put('settings', S[k], k);
 const types = () => [...TYPES, ...S.types];
@@ -117,7 +118,7 @@ function drawOwners() {
   if (!S.parcels || !S.owners || !S.ownerField || map.getZoom() < 15) return;
   const v = map.getBounds(); let n = 0;
   for (const set of parcelSets) for (const p of set.items) {
-    const name = p.props[S.ownerField] || (S.ownerField === 'name' && p.name);
+    const name = p.props[S.ownerField] || (S.ownerField === 'Owner' && p.props.Address) || (S.ownerField === 'name' && p.name);
     if (!name || p.kind !== 'area') continue;
     const c = L.latLngBounds(p.rings[0]).getCenter();
     if (!v.contains(c) || ++n > 120) continue;
@@ -427,31 +428,54 @@ function layersSheet() {
 // ---------- Property lines ----------
 const box = () => { const b = map.getBounds(); return { north: b.getNorth(), south: b.getSouth(), east: b.getEast(), west: b.getWest() }; };
 function parcelsSheet() {
-  const url = h('input', { type: 'url', value: S.parcelUrl, placeholder: 'https://…/MapServer/0' }), msg = h('p', { className: 'dim' });
-  const file = h('input', { type: 'file', hidden: true, onchange: guard(async () => { const x = file.files[0], items = readFile(await x.text()).filter(i => i.kind !== 'point'); if (!items.length) throw new Error('That file has no lines or outlines.'); await addSet(x.name, items); }) });
-  const addSet = async (name, items) => {
+  const url = h('input', { type: 'url', value: Object.values(STATES).some(t => t.parcels[0].url === S.parcelUrl) ? '' : S.parcelUrl, placeholder: 'https://…/MapServer/0' }), msg = h('p', { className: 'dim' });
+  const file = h('input', { type: 'file', hidden: true, onchange: guard(async () => { const x = file.files[0], items = readFile(await x.text()).filter(i => i.kind !== 'point'); if (!items.length) throw new Error('That file has no lines or outlines.'); await addSet(x.name, items, true); }) });
+  const addSet = async (name, items, show) => {
     const s = { id: uid(), name, at: now(), items }; await db.put('parcels', s); parcelSets.push(s); S.parcels = true; await saveS('parcels'); drawParcels();
-    map.fitBounds(L.latLngBounds(items.flatMap(i => i.rings.flat())), { maxZoom: 16 }); toast(`${items.length} property outlines saved for offline use`); parcelsSheet();
+    if (show) map.fitBounds(L.latLngBounds(items.flatMap(i => i.rings.flat())), { maxZoom: 16 });
+    toast(`${items.length} property outlines saved for offline use`); parcelsSheet();
   };
-  const get = btn('Download lines for the map in view', async () => {
+  const busy = async (button, run) => {
     if (map.getZoom() < 12) throw new Error('Zoom in first, so the map shows only your property and the neighbors.');
-    get.disabled = true; msg.textContent = 'Downloading…';
-    try {
-      const r = await fetchParcels(url.value, box(), url.value.trim() === PARCELS.url ? PARCELS.fields : null, n => msg.textContent = `${n} properties so far…`).catch(e => { throw e instanceof TypeError ? new Error('Could not reach that server. Check your signal and the address. Some servers block apps like this one.') : e; });
-      if (!r.items.length) throw new Error('That server has no property outlines in this view.');
-      S.parcelUrl = url.value.trim(); await saveS('parcelUrl'); await addSet(new URL(url.value).hostname, r.items);
-      if (!r.complete) toast('Only part of this area was sent. Zoom in and download again to fill the gaps.', 8000);
-    } finally { get.disabled = false; msg.textContent = ''; }
-  }, 'go');
-  sheet('Property lines', h('p', {}, 'Tax map lines are approximate. They are not a survey and can be off by many feet.'),
-    h('h3', {}, 'From the state or county map server'), field('Parcel layer address (Vermont is filled in)', url), h('div', { className: 'row' }, get), msg,
+    button.disabled = true; msg.textContent = 'Downloading…';
+    try { await run(); } finally { button.disabled = false; msg.textContent = ''; }
+  };
+  const progress = n => msg.textContent = `${n} properties so far…`;
+  // Near a border the view can touch both states, so ask each one it might be in.
+  const get = btn('Download lines for the map in view', () => busy(get, async () => {
+    const b = box(), at = i => i / 6;
+    const here = new Set([0, 1, 2, 3, 4, 5, 6].flatMap(i => [0, 1, 2, 3, 4, 5, 6].map(j => stateAt(b.south + (b.north - b.south) * at(i), b.west + (b.east - b.west) * at(j)))));
+    const near = Object.keys(STATES).filter(k => here.has(k)).map(k => STATES[k]);
+    if (!near.length) throw new Error('Only Vermont and New Hampshire are built in. For another state, use a map server address or a file below.');
+    let added = 0, failed = [], partial = false;
+    for (const st of near) try {
+      const items = [];
+      for (const p of st.parcels) { const r = await fetchParcels(p.url, b, p.fields, progress); items.push(...r.items); partial ||= !r.complete; }
+      if (items.length) { await addSet(`${st.name} tax maps`, items); added++; }
+    } catch (e) { console.error(e); failed.push(st.name); }
+    if (failed.length) throw new Error(`Could not get ${failed.join(' or ')} property lines. Check your signal, or try again later.`);
+    if (!added) throw new Error('There are no property lines in this view.');
+    if (parcelSets.slice(-added).some(s => s.items.some(gappy))) toast(GAPPY, 12000);
+    if (partial) toast('Only part of this area was sent. Zoom in and download again to fill the gaps.', 8000);
+  }), 'go');
+  const other = btn('Download from this address', () => busy(other, async () => {
+    const r = await fetchParcels(url.value, box(), null, progress).catch(e => { throw e instanceof TypeError ? new Error('Could not reach that server. Check your signal and the address. Some servers block apps like this one.') : e; });
+    if (!r.items.length) throw new Error('That server has no property outlines in this view.');
+    S.parcelUrl = url.value.trim(); await saveS('parcelUrl'); await addSet(new URL(url.value).hostname, r.items);
+    if (!r.complete) toast('Only part of this area was sent. Zoom in and download again to fill the gaps.', 8000);
+  }));
+  sheet('Property lines', h('p', {}, 'Tax map lines are approximate. They are for planning, not legal use, and can be off by many feet. A line is not permission to hunt: ask the landowner.'),
+    h('h3', {}, 'Vermont and New Hampshire'), h('div', { className: 'row' }, get), msg, h('p', { className: 'dim' }, 'Vermont includes owner names. New Hampshire gives only the address and parcel number.'),
     h('h3', {}, 'From a file'), file, h('div', { className: 'row' }, btn('Open a KML, GPX or GeoJSON file', () => file.click())),
+    h('h3', {}, 'Another state or county'), field('Parcel layer address', url), h('div', { className: 'row' }, other),
     parcelSets.length > 0 && h('h3', {}, 'Saved'), parcelSets.map(s => h('div', { className: 'item' }, h('span', {}, s.name, h('small', {}, `${s.items.length} outlines · ${day(s.at)}`)), btn('Remove', async () => { await db.del('parcels', s.id); parcelSets = parcelSets.filter(x => x !== s); drawParcels(); parcelsSheet(); }, 'bad'))));
 }
+const gappy = p => Object.values(STATES).some(s => s.incomplete?.includes(String(p.props.Town || '').toUpperCase()));
+const GAPPY = "The state's parcel data for this town is incomplete. Many lots are missing, so an outline may cover several properties and show the wrong address.";
 function showParcel(p, set) {
   const rows = Object.entries(p.props).filter(([, v]) => v !== null && String(v).trim() !== '');
-  sheet(p.name || p.props[S.ownerField] || 'Property', h('p', {}, h('strong', {}, geo.fmtArea(geo.area(p.rings[0]))), p.rings.length > 1 ? ' (largest outline only)' : ' measured from the outline'),
-    h('p', { className: 'dim' }, `Tax map from ${set.name}, saved ${day(set.at)}. Approximate, not a survey.`),
+  sheet(p.name || p.props[S.ownerField] || p.props.Address || 'Property', h('p', {}, h('strong', {}, geo.fmtArea(geo.area(p.rings[0]))), p.rings.length > 1 ? ' (largest outline only)' : ' measured from the outline'),
+    h('p', { className: 'dim' }, `From ${set.name}, saved ${day(set.at)}. Approximate, not a survey.`), gappy(p) && h('p', { className: 'warn' }, GAPPY),
     h('div', { className: 'row' }, btn('Copy outline to my places', () => editFeature({ kind: 'area', type: 'boundary', coords: p.rings[0], notes: 'Copied from tax map property lines, not a survey' }))),
     rows.length > 0 && h('table', {}, rows.map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, String(v))))));
 }
@@ -481,7 +505,7 @@ function surveySheet() {
   }, 'go')));
 }
 
-// ---------- Posted signs (Vermont, 10 V.S.A. section 5201) ----------
+// ---------- Posted signs. The rules are in states.js. ----------
 const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 const plain = d => new Date(d + 'T12:00').toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
 function recordingText() {
@@ -490,35 +514,43 @@ function recordingText() {
   return { end, left, text: left < 0 ? `Your posting recording ended on ${plain(end)}. Record it again with the town clerk.` : `Your posting recording is good through ${plain(end)}, ${left} day${left === 1 ? '' : 's'} from now.` };
 }
 let planToo = false;
-function signsSheet() {
+function signsSheet(lineId, stateId) {
   const lines = live().filter(f => f.type === 'boundary' && f.kind === 'area'), rec = recordingText();
   const pickLine = h('select', {}, lines.map(f => h('option', { value: f.id }, `${title(f)} (${size(f)})`)));
+  if (lines.some(f => f.id === lineId)) pickLine.value = lineId;
+  pickLine.onchange = () => signsSheet(pickLine.value);
+  const line = features.get(pickLine.value), spot = line ? center(line) : fix ? [fix.lat, fix.lon] : [map.getCenter().lat, map.getCenter().lng];
+  const st = stateId || stateAt(...spot) || 'VT', rule = STATES[st].signs;
+  const pickState = h('select', { onchange: () => signsSheet(pickLine.value, pickState.value) }, Object.entries(STATES).map(([k, v]) => h('option', { value: k }, v.name))); pickState.value = st;
   const plan = h('input', { type: 'checkbox', checked: planToo, onchange: () => planToo = plan.checked });
-  const date = h('input', { type: 'date', value: S.recorded, max: today(), onchange: guard(async () => { S.recorded = date.value; await saveS('recorded'); signsSheet(); }) });
+  const date = h('input', { type: 'date', value: S.recorded, max: today(), onchange: guard(async () => { S.recorded = date.value; await saveS('recorded'); signsSheet(pickLine.value, st); }) });
   const cal = rec && rec.left > 0 && (() => { const d = geo.addDays(S.recorded, 335), c = x => x.replace(/-/g, ''); return `https://calendar.google.com/calendar/render?${new URLSearchParams({ action: 'TEMPLATE', text: 'Record land posting with the town clerk', dates: `${c(d)}/${c(geo.addDays(d, 1))}`, details: `The current recording ends ${plain(rec.end)}.` })}`; })();
   sheet('Posted signs',
-    h('h3', {}, 'Spacing check'), h('p', {}, 'Vermont asks for a sign at each corner and no more than 400 feet between signs.'),
-    lines.length ? [field('Boundary to check', pickLine), h('label', { className: 'c' }, plan, h('span', {}, 'Count planned signs too')), h('div', { className: 'row' }, btn('Check my signs', () => runSignCheck(features.get(pickLine.value)), 'go'))] : h('p', { className: 'warn' }, 'Add a boundary first: tap your property on the map and choose "Copy outline to my places".'),
+    field('State rules to use', pickState), h('p', {}, rule.rule, ' ', h('a', { href: rule.law, target: '_blank', rel: 'noopener' }, 'Read the law')),
+    h('h3', {}, 'Spacing check'),
+    lines.length ? [field('Boundary to check', pickLine), h('label', { className: 'c' }, plan, h('span', {}, 'Count planned signs too')), h('div', { className: 'row' }, btn('Check my signs', () => runSignCheck(features.get(pickLine.value), rule), 'go'))] : h('p', { className: 'warn' }, 'Add a boundary first: tap your property on the map and choose "Copy outline to my places".'),
     h('p', { className: 'dim' }, 'This is a guide, not proof that you comply. GPS and tax map lines can each be off by many feet.'),
-    h('h3', {}, 'Yearly recording'), h('p', {}, 'Posting must be recorded with the town clerk every year and lasts 365 days.'), field('Date last recorded', date),
+    rule.recording && [h('h3', {}, 'Yearly recording'), h('p', {}, 'In Vermont, posting must be recorded with the town clerk every year and lasts 365 days.'), field('Date last recorded', date),
     rec && h('p', { className: rec.left <= 30 ? 'warn' : '' }, rec.text), cal && h('div', { className: 'row' }, h('a', { className: 'b', href: cal, target: '_blank', rel: 'noopener' }, 'Add a reminder to Google Calendar')),
-    h('p', { className: 'dim' }, 'This app can only remind you when you open it, starting 30 days ahead. The calendar reminder works without it.'));
+    h('p', { className: 'dim' }, 'This app can only remind you when you open it, starting 30 days ahead. The calendar reminder works without it.')]);
 }
-function runSignCheck(f) {
+function runSignCheck(f, rule) {
   const signs = live().filter(x => x.type === 'sign' && x.kind === 'point' && (['', 'In place', 'Needs work'].includes(x.status || '') || (planToo && x.status === 'Planned')));
-  const r = geo.signCheck(f.coords, signs.map(x => x.coords[0]));
-  startSignView(f, r);
+  const spots = signs.map(x => x.coords[0]), r = geo.signCheck(f.coords, spots, { max: rule.feet * geo.FT });
+  if (!rule.corners) r.bare = [];
+  r.gates = rule.gates ? live().filter(x => x.type === 'gate' && !spots.some(q => geo.distance(q, x.coords[0]) <= 50 * geo.FT)).map(x => x.coords[0]) : [];
+  startSignView(f, r, rule);
 }
-function startSignView(f, r) {
+function startSignView(f, r, rule) {
   signLayer.clearLayers(); closeSheet(); setFollow(false);
   for (const g of r.gaps) L.polyline(g.path, { color: '#ff1744', weight: 8, opacity: 0.75, interactive: false }).addTo(signLayer);
-  for (const c of r.bare) L.circleMarker(c, { radius: 13, color: '#ff1744', weight: 4, fillColor: '#fff', fillOpacity: 0.6, interactive: false }).addTo(signLayer);
+  for (const c of [...r.bare, ...r.gates]) L.circleMarker(c, { radius: 13, color: '#ff1744', weight: 4, fillColor: '#fff', fillOpacity: 0.6, interactive: false }).addTo(signLayer);
   map.fitBounds(f.coords, { paddingTopLeft: [30, 50], paddingBottomRight: [30, 300] });
-  const more = r.gaps.reduce((s, g) => s + g.needed, 0), good = !r.gaps.length && !r.bare.length;
+  const more = r.gaps.reduce((s, g) => s + g.needed, 0), good = !r.gaps.length && !r.bare.length && !r.gates.length;
   $('draw').hidden = false;
   $('draw').replaceChildren(h('strong', {}, good ? 'No gaps found' : 'Signs are missing'),
-    h('p', {}, `${r.counted} sign${r.counted === 1 ? '' : 's'} counted along ${geo.fmtDist(r.total)} of line. `, r.gaps.length ? `Red lines: ${r.gaps.length} stretch${r.gaps.length === 1 ? '' : 'es'} over 400 ft, the longest ${geo.fmtDist(Math.max(...r.gaps.map(g => g.length)))}, needing at least ${more} more. ` : '', r.bare.length ? `Circles: ${r.bare.length} of ${r.corners.length} corners with no sign within 50 ft. ` : '', r.off.length ? `${r.off.length} sign(s) more than 75 ft from the line were not counted.` : ''),
-    h('p', { className: 'dim' }, 'A guide only, not proof that you comply.'),
+    h('p', {}, `${r.counted} sign${r.counted === 1 ? '' : 's'} counted along ${geo.fmtDist(r.total)} of line. `, r.gaps.length ? `Red lines: ${r.gaps.length} stretch${r.gaps.length === 1 ? '' : 'es'} over ${rule.feet} ft, the longest ${geo.fmtDist(Math.max(...r.gaps.map(g => g.length)))}, needing at least ${more} more. ` : '', r.bare.length ? `Circles: ${r.bare.length} of ${r.corners.length} corners with no sign within 50 ft. ` : '', r.gates.length ? `Circles: ${r.gates.length} gate(s) with no sign within 50 ft. ` : '', r.off.length ? `${r.off.length} sign(s) more than 75 ft from the line were not counted.` : ''),
+    h('p', { className: 'dim' }, rule.gates ? 'A guide only, not proof that you comply. It checks only gates you have pinned, not other entrances.' : 'A guide only, not proof that you comply.'),
     h('div', { className: 'row' }, btn('Close', () => { signLayer.clearLayers(); $('draw').hidden = true; })));
 }
 

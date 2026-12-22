@@ -105,24 +105,29 @@ export async function fetchParcels(url, b, fields, onProgress = () => {}) {
     throw new Error('The address should start with https:// and end in MapServer/ or FeatureServer/ and a number, such as .../MapServer/0');
   const rename = a => fields ? Object.fromEntries(Object.entries(fields).map(([k, n]) => [n, a[k]])) : a;
   const out = [], seen = new Set();
+  let got = 0;
   for (let page = 0; page < 40; page++) {
     const q = new URLSearchParams({
-      f: 'json', where: '1=1', outFields: fields ? Object.keys(fields).join() : '*', returnGeometry: 'true', outSR: '4326', inSR: '4326',
+      f: 'json', where: '1=1', outFields: fields ? Object.keys(fields).join() || 'objectid' : '*', returnGeometry: 'true', outSR: '4326', inSR: '4326',
       geometry: `${b.west},${b.south},${b.east},${b.north}`, geometryType: 'esriGeometryEnvelope',
       spatialRel: 'esriSpatialRelIntersects'
     });
-    if (page) q.set('resultOffset', out.length);
+    if (page) q.set('resultOffset', got);
     const r = await fetch(`${base}/query?${q}`);
     if (!r.ok) throw new Error(`The map server answered with error ${r.status}.`);
     const j = await r.json();
     if (j.error) throw new Error(`The map server said: ${j.error.message || 'unknown error'}`);
     let fresh = 0;
+    got += (j.features || []).length;
     for (const f of j.features || []) {
-      if (!f.geometry?.rings) continue;
-      const key = JSON.stringify(f.geometry.rings[0]?.slice(0, 4)) + JSON.stringify(f.attributes);
+      const shape = f.geometry?.rings || f.geometry?.paths;
+      if (!shape?.length) continue;
+      const key = JSON.stringify(shape[0].slice(0, 4)) + JSON.stringify(f.attributes);
       if (seen.has(key)) continue;
       seen.add(key); fresh++;
-      out.push(item('area', f.geometry.rings.map(r => r.map(p => [p[1], p[0]])), '', '', rename(f.attributes || {})));
+      const flip = r => r.map(p => [p[1], p[0]]);
+      if (f.geometry.rings) out.push(item('area', shape.map(flip), '', '', rename(f.attributes || {})));
+      else for (const s of shape) out.push(item('line', [flip(s)], '', '', {}));
     }
     onProgress(out.length);
     if (!j.exceededTransferLimit) return { items: out, complete: true };
