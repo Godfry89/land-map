@@ -1,7 +1,7 @@
 import * as geo from './geo.js';
 import * as db from './db.js';
 import { toGPX, toKML, readFile, fetchParcels } from './files.js';
-import { TYPES, DRAW, SPECIES, STATUSES } from './config.js';
+import { GROUPS, TYPES, DRAW, SPECIES, STATUSES } from './config.js';
 import { OUTLINES } from './outlines.js';
 import { parseSearch, matches, searchState } from './search.js';
 import { STATES, stateAt, MAPS, CREDIT, START_VIEW } from './states.js';
@@ -44,6 +44,7 @@ let features = new Map(), parcelSets = [], fix = null, follow = false, target = 
 const saveS = k => db.put('settings', S[k], k);
 const types = () => [...TYPES, ...S.types];
 const typeOf = id => types().find(t => t.id === id) || TYPES.find(t => t.id === 'other');
+const groupOf = t => GROUPS.some(g => g.id === t.group) ? t.group : 'land';
 const typeName = id => typeOf(id).name;
 const title = f => f.name || (f.species ? f.species : typeName(f.type));
 const center = f => f.kind === 'point' ? f.coords[0] : f.kind === 'line' ? f.coords[Math.floor(f.coords.length / 2)]
@@ -275,8 +276,12 @@ function editFeature(d) {
   const sp = h('div', {}, field('Kind of tree', species), h('datalist', { id: 'sp' }, SPECIES.map(s => h('option', { value: s }))));
   const grid = h('div', { className: 'types' });
   const paint = () => {
-    grid.replaceChildren(...types().filter(t => t.kinds.includes(f.kind) || t.id === f.type).map(t =>
-      h('button', { type: 'button', className: t.id === f.type ? 'on' : '', onclick: () => { f.type = t.id; paint(); } }, h('i', {}, t.icon), t.name)));
+    const fits = types().filter(t => t.kinds.includes(f.kind) || t.id === f.type);
+    grid.replaceChildren(...GROUPS.flatMap(g => {
+      const l = fits.filter(t => groupOf(t) === g.id);
+      return l.length ? [h('h3', {}, g.name), ...l.map(t =>
+        h('button', { type: 'button', className: t.id === f.type ? 'on' : '', onclick: () => { f.type = t.id; paint(); } }, h('i', {}, t.icon), t.name))] : [];
+    }));
     sp.hidden = !typeOf(f.type).species;
   };
   paint();
@@ -423,15 +428,26 @@ function listSheet() {
 
 // ---------- Filter ----------
 const check = (label, on, change, icon) => h('label', { className: 'c' }, h('input', { type: 'checkbox', checked: on, onchange: guard(e => change(e.target.checked)) }), h('span', {}, icon ? icon + ' ' : '', label));
+const openGroups = new Set();
 function layersSheet() {
   const counts = {}; for (const f of live()) counts[f.type] = (counts[f.type] || 0) + 1;
-  const setAll = async hidden => { S.hidden = hidden; await saveS('hidden'); drawFeatures(); layersSheet(); };
+  const setAll = async hidden => { const y = $('sheet').scrollTop; S.hidden = hidden; await saveS('hidden'); drawFeatures(); layersSheet(); $('sheet').scrollTop = y; };
+  const ids = g => types().filter(t => groupOf(t) === g).map(t => t.id);
+  const groupBlock = g => {
+    const mine = ids(g.id), off = mine.filter(i => S.hidden.includes(i)).length, open = openGroups.has(g.id), n = mine.reduce((a, i) => a + (counts[i] || 0), 0);
+    const all = check(`${g.name} (${n})`, !off, v => setAll(v ? S.hidden.filter(i => !mine.includes(i)) : [...new Set([...S.hidden, ...mine])]), g.icon);
+    all.firstChild.indeterminate = off > 0 && off < mine.length;
+    return h('div', { className: 'group' }, h('div', { className: 'ghead' }, all,
+      btn('Only', () => setAll(types().map(t => t.id).filter(i => !mine.includes(i) && !ids('land').includes(i))), 'sm'),
+      h('button', { type: 'button', className: 'b sm', ariaLabel: `${open ? 'Close' : 'Open'} ${g.name}`, ariaExpanded: String(open), onclick: () => { open ? openGroups.delete(g.id) : openGroups.add(g.id); setAll(S.hidden); } }, open ? '▴' : '▾')),
+      open && h('div', { className: 'gbody' }, types().filter(t => mine.includes(t.id)).map(t => check(`${t.name} (${counts[t.id] || 0})`, !S.hidden.includes(t.id), v => setAll(v ? S.hidden.filter(x => x !== t.id) : [...S.hidden, t.id]), t.icon))));
+  };
   const fields = new Set(); for (const s of parcelSets) for (const p of s.items.slice(0, 50)) Object.keys(p.props).forEach(k => fields.add(k));
   const own = h('select', { onchange: guard(async () => { S.ownerField = own.value; await saveS('ownerField'); drawOwners(); }) }, h('option', { value: '' }, 'Choose…'), [...fields].sort().map(k => h('option', { value: k }, k))); own.value = S.ownerField;
   sheet('Filter',
     check('Show names next to pins', S.names, async v => { S.names = v; await saveS('names'); drawFeatures(); }),
     h('h3', {}, 'Pins and areas'), h('div', { className: 'row' }, btn('Show all', () => setAll([])), btn('Hide all', () => setAll(types().map(t => t.id)))),
-    types().map(t => check(`${t.name} (${counts[t.id] || 0})`, !S.hidden.includes(t.id), async v => { S.hidden = S.hidden.filter(x => x !== t.id); if (!v) S.hidden.push(t.id); await saveS('hidden'); drawFeatures(); }, t.icon)),
+    GROUPS.map(groupBlock), h('p', { className: 'dim' }, '"Only" shows that group plus Land and access, so your boundary, signs and hazards stay on the map.'),
     h('h3', {}, 'Property lines'),
     parcelSets.length ? [check('Show property lines', S.parcels, async v => { S.parcels = v; await saveS('parcels'); drawParcels(); }),
       fields.size ? [check('Show a label on each property when zoomed in', S.owners, async v => { S.owners = v; await saveS('owners'); drawOwners(); }), field('Label to show (often the owner)', own)] : null]
@@ -721,9 +737,10 @@ async function moreSheet() {
 const needsBackup = () => [...features.values()].some(f => !S.lastBackup || f.updated > S.lastBackup);
 function typesSheet() {
   const name = h('input', { maxLength: 40, placeholder: 'For example, Beehive' }), icon = h('input', { maxLength: 8, placeholder: 'One emoji, such as 🐝' }), color = h('input', { type: 'color', value: '#00695c' }), chk = h('input', { type: 'checkbox' });
-  sheet('Pin and area types', h('h3', {}, 'Add your own'), field('Name', name), field('Icon', icon), field('Color ', color), h('label', { className: 'c' }, chk, h('span', {}, 'Keep a check history')),
-    h('div', { className: 'row' }, btn('Add type', async () => { if (!name.value.trim()) throw new Error('Give it a name.'); S.types.push({ id: 'my-' + uid(), name: name.value.trim(), icon: icon.value.trim() || '📍', color: color.value, kinds: ['point', 'line', 'area'], check: chk.checked }); await saveS('types'); toast('Type added'); typesSheet(); }, 'go')),
-    S.types.length > 0 && h('h3', {}, 'Your types'), S.types.map(t => { const n = live().filter(f => f.type === t.id).length; return h('div', { className: 'item' }, h('i', {}, t.icon), h('span', {}, t.name, h('small', {}, `${n} in use`)), n ? null : btn('Remove', async () => { S.types = S.types.filter(x => x !== t); await saveS('types'); typesSheet(); }, 'bad')); }));
+  const pickGroup = v => { const e = h('select', { ariaLabel: 'Group' }, GROUPS.map(g => h('option', { value: g.id }, `${g.icon} ${g.name}`))); e.value = v; return e; }, group = pickGroup('land');
+  sheet('Pin and area types', h('h3', {}, 'Add your own'), field('Name', name), field('Group', group), field('Icon', icon), field('Color ', color), h('label', { className: 'c' }, chk, h('span', {}, 'Keep a check history')),
+    h('div', { className: 'row' }, btn('Add type', async () => { if (!name.value.trim()) throw new Error('Give it a name.'); S.types.push({ id: 'my-' + uid(), group: group.value, name: name.value.trim(), icon: icon.value.trim() || '📍', color: color.value, kinds: ['point', 'line', 'area'], check: chk.checked }); await saveS('types'); toast('Type added'); typesSheet(); }, 'go')),
+    S.types.length > 0 && h('h3', {}, 'Your types'), S.types.map(t => { const n = live().filter(f => f.type === t.id).length, move = pickGroup(groupOf(t)); move.onchange = guard(async () => { t.group = move.value; await saveS('types'); toast('Group changed'); }); return h('div', { className: 'item' }, h('i', {}, t.icon), h('span', {}, t.name, h('small', {}, `${n} in use`), move), n ? null : btn('Remove', async () => { S.types = S.types.filter(x => x !== t); await saveS('types'); typesSheet(); }, 'bad')); }));
 }
 
 // ---------- Start ----------
