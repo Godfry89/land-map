@@ -2,6 +2,7 @@ import * as geo from './geo.js';
 import * as db from './db.js';
 import { SEASONS, seasonStatus } from './seasons.js';
 import { TREES, SLOPES, FACING, WETNESS, REASONS, visits, resting, readyNow, zonesAt } from './forage.js';
+import { PROBLEMS, isStand, sugarYear, tapsOf, tapsIn, tapTotal, openProblems } from './sugar.js';
 import { shareable, forSharing, sharePackage, mergePlace } from './share.js';
 import { toGPX, toKML, readFile, fetchParcels } from './files.js';
 import { GROUPS, TYPES, DRAW, SPECIES, STATUSES } from './config.js';
@@ -99,7 +100,7 @@ async function chooseState(st) {
 }
 function pinIcon(f) {
   const t = typeOf(f.type);
-  const el = h('div', { className: 'pin' + (['Planned', 'Missing', 'Removed'].includes(f.status) ? ' off' : '') + (resting(f, today()) ? ' rest' : '') }, h('span', {}, t.icon));
+  const el = h('div', { className: 'pin' + (['Planned', 'Missing', 'Removed'].includes(f.status) ? ' off' : '') + (resting(f, today()) ? ' rest' : '') + (f.type === 'sapproblem' && f.fixed ? ' done' : '') }, h('span', {}, t.icon));
   el.style.background = t.color;
   return L.divIcon({ className: '', html: el, iconSize: [34, 34], iconAnchor: [17, 41], tooltipAnchor: [14, -24] });
 }
@@ -284,10 +285,10 @@ function editFeature(d) {
   // Foraging spots start out private. Once the person touches the box, their choice stands.
   const priv = h('input', { type: 'checkbox', checked: !!f.private, onchange: () => touched = true }); let touched = !!old;
   const pickOne = (list, v) => { const e = h('select', {}, h('option', { value: '' }, 'Not set'), list.map(s => h('option', { value: s }, s))); e.value = v || ''; return e; };
-  const hab = f.habitat || {}, trees = new Set(hab.trees), reason = pickOne(REASONS, f.reason), slope = pickOne(SLOPES, hab.slope), facing = pickOne(FACING, hab.facing), wet = pickOne(WETNESS, hab.wet);
+  const hab = f.habitat || {}, trees = new Set(hab.trees), reason = pickOne(REASONS, f.reason), problem = pickOne(PROBLEMS, f.problem), slope = pickOne(SLOPES, hab.slope), facing = pickOne(FACING, hab.facing), wet = pickOne(WETNESS, hab.wet);
   const chip = t => { const e = h('button', { type: 'button', className: trees.has(t) ? 'on' : '', ariaPressed: String(trees.has(t)), onclick: () => { trees.has(t) ? trees.delete(t) : trees.add(t); e.className = trees.has(t) ? 'on' : ''; e.ariaPressed = String(trees.has(t)); } }, t); return e; };
   const habBox = h('div', {}, h('h3', {}, 'Habitat (optional)'), h('p', { className: 'dim' }, 'Trees nearby'), h('div', { className: 'chips' }, TREES.map(chip)), field('Slope', slope), field('Slope faces', facing), field('Wetness', wet));
-  const why = field('Why avoid it', reason), stat = field('Status', status);
+  const why = field('Why avoid it', reason), wrong = field('What is wrong', problem), stat = field('Status', status);
   const grid = h('div', { className: 'types' });
   const paint = () => {
     const fits = types().filter(t => t.kinds.includes(f.kind) || t.id === f.type);
@@ -296,12 +297,12 @@ function editFeature(d) {
       return l.length ? [h('h3', {}, g.name), ...l.map(t =>
         h('button', { type: 'button', className: t.id === f.type ? 'on' : '', onclick: () => { f.type = t.id; if (!touched) priv.checked = isSpot(t); paint(); } }, h('i', {}, t.icon), t.name))] : [];
     }));
-    const t = typeOf(f.type), spot = !!f.type && isSpot(t); sp.hidden = !t.species; habBox.hidden = !spot; why.hidden = f.type !== 'avoid'; stat.hidden = spot || f.type === 'avoid';
+    const t = typeOf(f.type), spot = !!f.type && isSpot(t); sp.hidden = !t.species; habBox.hidden = !spot; why.hidden = f.type !== 'avoid'; wrong.hidden = f.type !== 'sapproblem'; stat.hidden = spot || ['avoid', 'sapproblem', 'maple', 'redmaple'].includes(f.type);
   };
   paint();
   sheet(old ? 'Edit' : f.kind === 'point' ? 'New pin' : f.kind === 'line' ? 'Save this line' : 'Save this area',
     size(f) && h('p', {}, h('strong', {}, size(f))), f.acc ? h('p', { className: 'dim' }, `Accurate to about ${Math.round(f.acc / geo.FT)} ft`) : null,
-    grid, field('Name', name), sp, why, stat, habBox, field('Notes', notes), h('label', { className: 'c' }, priv, h('span', {}, '🔒 Private spot: leave out of files I share')),
+    grid, field('Name', name), sp, why, wrong, stat, habBox, field('Notes', notes), h('label', { className: 'c' }, priv, h('span', {}, '🔒 Private spot: leave out of files I share')),
     h('div', { className: 'row' }, btn('Cancel', closeSheet), btn('Save', async () => {
       if (!f.type) return toast('Choose a type first');
       const latest = old ? features.get(f.id) : null;
@@ -309,6 +310,7 @@ function editFeature(d) {
         name: name.value.trim(), notes: notes.value.trim(), species: typeOf(f.type).species ? species.value.trim() : '', status: status.value, private: priv.checked };
       if (isSpot(typeOf(v.type))) v.habitat = { trees: TREES.filter(t => trees.has(t)), slope: slope.value, facing: facing.value, wet: wet.value };
       if (v.type === 'avoid') v.reason = reason.value;
+      if (v.type === 'sapproblem') v.problem = problem.value;
       if (latest && latest.type !== v.type) v.idBy = null; // a different plant needs identifying again
       await store(v);
       if (S.hidden.includes(v.type)) { S.hidden = S.hidden.filter(t => t !== v.type); await saveS('hidden'); drawFeatures(); }
@@ -358,6 +360,41 @@ function readySheet() {
     l.map(({ f, hits, resting: r }) => h('button', { className: 'item', onclick: guard(() => showFeature(f.id)) }, h('i', {}, typeOf(f.type).icon), h('span', {}, title(f), r && h('small', {}, h('strong', {}, `Resting until ${dayOf(f.restUntil)}`)), h('small', {}, hits.map(e => [dayOf(e.date), e.amount].filter(Boolean).join(': ')).join(' · ')), !f.idBy && h('small', {}, 'Unconfirmed')))),
     !l.length && h('p', {}, 'Nothing yet. Log your harvests, including past years you remember, and spots will show up here at the right time of year.'), h('div', { className: 'row' }, btn('Back to list', listSheet)));
 }
+// ---------- Sugaring ----------
+const tapText = t => [`${t.taps.toLocaleString('en-US')} tap${t.taps === 1 ? '' : 's'}`, t.tapped && `tapped ${dayOf(t.tapped)}`, t.pulled && `pulled ${dayOf(t.pulled)}`].filter(Boolean).join(' · ');
+function tapSheet(f, year, back) {
+  const has = tapsIn(f, year), last = tapsOf(f).find(t => t.year < year);
+  const y = h('input', { type: 'number', inputMode: 'numeric', value: year, min: 1900, max: 2200, onchange: () => { if (+y.value >= 1900 && +y.value <= 2200) tapSheet(f, +y.value, back); } });
+  const n = h('input', { type: 'number', inputMode: 'numeric', min: 0, step: 1, value: has?.taps ?? last?.taps ?? '' }), tapped = h('input', { type: 'date', value: has?.tapped || '' }), pulled = h('input', { type: 'date', value: has?.pulled || '' });
+  const put = async t => { const v = features.get(f.id); await store({ ...v, taps: [...(v.taps || []).filter(x => x.year !== year), { year, at: now(), ...t }] }); back(); };
+  sheet('Taps', h('p', {}, title(f)), field('Sugaring year', y), field('Number of taps', n), !has && last && h('p', { className: 'dim' }, `Filled in from ${last.year}. Change it if it is different.`), field('Date tapped', tapped), field('Date pulled', pulled),
+    h('div', { className: 'row' }, btn('Cancel', back), btn('Save taps', async () => {
+      if (+y.value !== year) throw new Error('Check the year.');
+      const taps = Number(n.value); if (n.value === '' || !Number.isInteger(taps) || taps < 0) throw new Error('Enter the number of taps as a whole number.');
+      if (tapped.value && pulled.value && pulled.value < tapped.value) throw new Error('The pulled date is before the tapped date.');
+      await put({ taps, tapped: tapped.value, pulled: pulled.value }); toast('Taps saved');
+    }, 'go')), has && h('div', { className: 'row' }, btn(`Remove the ${year} record`, () => put({ removed: true }), 'bad')));
+}
+function standParts(f) {
+  const l = tapsOf(f), y = sugarYear(today()), back = () => showFeature(f.id);
+  return [h('h3', {}, 'Taps'), h('div', { className: 'row' }, btn(tapsIn(f, y) ? `Change ${y} taps` : `Add ${y} taps`, () => tapSheet(f, y, back), 'go')),
+    l.map(t => h('button', { className: 'item', onclick: guard(() => tapSheet(f, t.year, back)) }, h('span', {}, String(t.year), h('small', {}, tapText(t)))))];
+}
+function problemParts(f) {
+  const fix = async v => { await store({ ...features.get(f.id), fixed: v }); toast(v ? 'Marked fixed' : 'Open again'); showFeature(f.id); };
+  return [h('p', { className: 'box' }, h('strong', {}, f.fixed ? `✓ Fixed ${day(f.fixed)}` : 'Not fixed yet')), h('div', { className: 'row' }, f.fixed ? btn('Not fixed after all', () => fix(null)) : btn('Mark fixed', () => fix(now()), 'go'))];
+}
+function sugarSheet(year = sugarYear(today())) {
+  const all = live(), t = tapTotal(all, year), me = !stale() && [fix.lat, fix.lon], away = f => me ? geo.distance(me, center(f)) : 0;
+  const bad = openProblems(all).sort((a, b) => away(a) - away(b)), lines = all.filter(f => f.type === 'tubing');
+  const row = (f, text) => h('button', { className: 'item', onclick: guard(() => showFeature(f.id)) }, h('i', {}, typeOf(f.type).icon), h('span', {}, title(f), h('small', {}, text)));
+  sheet('Sugaring', h('div', { className: 'row' }, btn(`‹ ${year - 1}`, () => sugarSheet(year - 1)), btn(`${year + 1} ›`, () => sugarSheet(year + 1))),
+    h('p', {}, h('strong', {}, `${t.total.toLocaleString('en-US')} taps in ${year}`), ` · ${t.counted} of ${t.stands.length} stand${t.stands.length === 1 ? '' : 's'} counted`),
+    lines.length > 0 && h('p', {}, `${geo.fmtDist(lines.reduce((n, f) => n + geo.pathLength(f.coords), 0))} of tubing on the map`),
+    h('h3', {}, `Line problems to fix (${bad.length})`), bad.length ? bad.map(f => row(f, [f.problem, me && geo.fmtDist(away(f)) + ' away', `found ${day(f.created)}`].filter(Boolean).join(' · '))) : h('p', { className: 'dim' }, 'None open. Add one with Pin, then Line problem.'),
+    h('h3', {}, 'Stands'), t.stands.length ? t.stands.map(f => row(f, tapsIn(f, year) ? tapText(tapsIn(f, year)) : `No count for ${year}`)) : h('p', { className: 'dim' }, 'None yet. Draw a maple stand, or pin a single tree.'),
+    t.stands.length > 1 && h('p', { className: 'dim' }, 'If you pin a tree that is inside a stand, count its taps in only one of them.'), h('div', { className: 'row' }, btn('Back to list', listSheet)));
+}
 // ---------- Hunting seasons ----------
 // The state being used: the one chosen in Filter, else where the phone is, else where the map is.
 const here = () => S.state || (stale() ? stateAt(map.getCenter().lat, map.getCenter().lng) : stateAt(fix.lat, fix.lon)) || '';
@@ -391,7 +428,7 @@ async function showFeature(id) {
   }) });
   const info = [f.private && '🔒 Private', t.name, f.species, f.status].filter(Boolean).join(' · ');
   sheet(`${t.icon} ${title(f)}`, h('p', {}, info), size(f) && h('p', {}, h('strong', {}, size(f)), f.kind === 'area' ? ` · ${geo.fmtDist(geo.pathLength(f.coords, true))} around` : ''),
-    f.reason && h('p', {}, f.reason), f.notes && h('p', {}, f.notes),
+    f.reason && h('p', {}, f.reason), f.type === 'sapproblem' && f.problem && h('p', {}, f.problem), f.notes && h('p', {}, f.notes),
     h('p', { className: 'dim' }, `${c[0].toFixed(6)}, ${c[1].toFixed(6)}`, f.acc ? ` · accurate to about ${Math.round(f.acc / geo.FT)} ft` : '', f.how ? ` · ${f.how}` : '', h('br'), `Added ${when(f.created)}`),
     h('div', { className: 'row' }, btn('Take me there', () => navigateTo(f), 'go'), btn('Show on map', () => { closeSheet(); setFollow(false); f.kind === 'point' ? map.setView(c, Math.max(17, map.getZoom())) : map.fitBounds(f.coords, { padding: [30, 60] }); })),
     h('div', { className: 'row' }, btn('Edit details', () => editFeature(f)), btn(f.kind === 'point' ? 'Move' : 'Edit shape', () => f.kind === 'point' ? movePin(f) : startDraw(f)), btn('Delete', () =>
@@ -399,7 +436,7 @@ async function showFeature(id) {
         const gone = { id, deleted: true, updated: now() };
         await db.removeFeature(id); await db.put('features', gone); features.set(id, gone); if (target) { target = null; updateNav(); drawMe(); } drawFeatures(); closeSheet(); toast('Deleted');
       }, () => showFeature(id)), 'bad')),
-    isSpot(t) && spotParts(f, photos),
+    isSpot(t) && spotParts(f, photos), isStand(f) && standParts(f), f.type === 'sapproblem' && problemParts(f),
     h('h3', {}, 'Photos'), file, h('div', { className: 'row' }, btn('Add photo', () => file.click())),
     h('div', { className: 'photos' }, photos.map(p => {
       const u = URL.createObjectURL(new Blob([p.data], { type: 'image/jpeg' })); urls.push(u);
@@ -499,15 +536,15 @@ function listSheet() {
   const sort = h('select', { ariaLabel: 'Sort', onchange: () => { listSort = sort.value; paint(); } }, h('option', { value: 'near' }, 'Nearest first'), h('option', { value: 'new' }, 'Newest first'), h('option', { value: 'check' }, 'Longest since checked')); sort.value = listSort;
   const paint = () => {
     const me = fix && [fix.lat, fix.lon], s = listText.toLowerCase();
-    let l = live().filter(f => !S.hidden.includes(f.type) && [title(f), f.notes, habitatText(f), f.reason, f.species, f.status, typeName(f.type)].join(' ').toLowerCase().includes(s));
+    let l = live().filter(f => !S.hidden.includes(f.type) && [title(f), f.notes, habitatText(f), f.reason, f.problem, f.species, f.status, typeName(f.type)].join(' ').toLowerCase().includes(s));
     if (listSort === 'check') l = l.filter(f => typeOf(f.type).check).sort((a, b) => (lastCheck(a)?.at || '').localeCompare(lastCheck(b)?.at || ''));
     else if (listSort === 'near' && me) l.sort((a, b) => geo.distance(me, center(a)) - geo.distance(me, center(b)));
     else l.sort((a, b) => b.created.localeCompare(a.created));
     box.replaceChildren(...l.map(f => h('button', { className: 'item', onclick: guard(() => showFeature(f.id)) }, h('i', {}, typeOf(f.type).icon), h('span', {}, title(f),
-      h('small', {}, [f.private && '🔒', resting(f, today()) && `resting until ${dayOf(f.restUntil)}`, isSpot(typeOf(f.type)) && !f.idBy && 'unconfirmed', size(f), me && geo.fmtDist(geo.distance(me, center(f))) + ' away', f.status, typeOf(f.type).check && (lastCheck(f) ? `checked ${day(lastCheck(f).at)}` : 'never checked')].filter(Boolean).join(' · '))))));
+      h('small', {}, [f.private && '🔒', resting(f, today()) && `resting until ${dayOf(f.restUntil)}`, isSpot(typeOf(f.type)) && !f.idBy && 'unconfirmed', isStand(f) && tapsOf(f)[0] && `${tapsOf(f)[0].taps} taps in ${tapsOf(f)[0].year}`, f.type === 'sapproblem' && [f.problem, f.fixed ? 'fixed' : 'not fixed'].filter(Boolean).join(', '), size(f), me && geo.fmtDist(geo.distance(me, center(f))) + ' away', f.status, typeOf(f.type).check && (lastCheck(f) ? `checked ${day(lastCheck(f).at)}` : 'never checked')].filter(Boolean).join(' · '))))));
     if (!l.length) box.append(h('p', { className: 'dim' }, live().length ? 'Nothing matches. Types turned off in Filter are not listed.' : 'Nothing saved yet.'));
   };
-  paint(); sheet('My places', live().some(f => isSpot(typeOf(f.type))) && h('div', { className: 'row' }, btn('🧺 Ready about now', readySheet)), q, sort, box);
+  paint(); sheet('My places', live().some(f => isSpot(typeOf(f.type))) && h('div', { className: 'row' }, btn('🧺 Ready about now', readySheet)), live().some(f => typeOf(f.type).group === 'sugaring') && h('div', { className: 'row' }, btn('🍁 Taps and line problems', () => sugarSheet())), q, sort, box);
 }
 
 // ---------- Filter ----------
@@ -808,7 +845,7 @@ function shareSheet() {
   };
   const some = () => { const o = out(); if (!o.length) throw new Error('There is nothing to share.'); return o; };
   // Other apps have no place for these, so they go in the notes.
-  const flat = () => forSharing(some()).map(f => ({ ...f, notes: [f.notes, f.type === 'avoid' && `Avoid: do not forage. ${f.reason || ''}`.trim(), isSpot(typeOf(f.type)) && 'Identification unconfirmed. Check it yourself.', f.restUntil > today() && `Resting until ${f.restUntil}.`].filter(Boolean).join(' ') }));
+  const flat = () => forSharing(some()).map(f => ({ ...f, notes: [f.notes, f.type === 'avoid' && `Avoid: do not forage. ${f.reason || ''}`.trim(), f.type === 'sapproblem' && `Line problem${f.problem ? `: ${f.problem}` : ''}. ${f.fixed ? 'Fixed.' : 'Not fixed.'}`, isSpot(typeOf(f.type)) && 'Identification unconfirmed. Check it yourself.', f.restUntil > today() && `Resting until ${f.restUntil}.`].filter(Boolean).join(' ') }));
   const name = `into-the-woods-to-share-${stamp()}`;
   const send = async (parts, ext, type) => {
     const file = new File(parts, `${name}.${ext === 'json' ? 'txt' : ext}`, { type: ext === 'json' ? 'text/plain' : type });
@@ -816,16 +853,16 @@ function shareSheet() {
     download(parts, `${name}.${ext}`, type); toast('Saved to Downloads. Send that file from there.', 6000);
   };
   paint();
-  sheet('Share places', h('p', {}, 'Makes a file for someone else. Places marked private are always left out, along with their photos and visits. Property lines and neighbors\' names are left out too.'),
+  sheet('Share places', h('p', {}, 'Makes a file for someone else. Places marked private are always left out, along with their photos, visits and tap counts. Property lines and neighbors\' names are left out too.'),
     GROUPS.map(g => check(g.name, true, v => { v ? on.add(g.id) : on.delete(g.id); paint(); }, g.icon)), list,
-    h('h3', {}, 'For someone using Into the Woods'), h('label', { className: 'c' }, pics, h('span', {}, 'Include photos')), h('label', { className: 'c' }, logs, h('span', {}, 'Include check history and harvest visits')),
+    h('h3', {}, 'For someone using Into the Woods'), h('label', { className: 'c' }, pics, h('span', {}, 'Include photos')), h('label', { className: 'c' }, logs, h('span', {}, 'Include check history, harvest visits and tap counts')),
     h('div', { className: 'row' }, btn('Share an Into the Woods file', async () => {
       some(); const { photos, ...rest } = sharePackage(picked(), pics.checked ? await db.all('photos') : [], S.types, { logs: logs.checked, photos: pics.checked });
       const parts = [JSON.stringify(rest).slice(0, -1) + ',"photos":['];
       for (let i = 0; i < photos.length; i++) parts.push((i ? ',' : '') + await photoText(photos[i]));
       parts.push(']}'); await send(parts, 'json', 'application/json');
     }, 'go')),
-    h('h3', {}, 'For onX, Google Earth and other apps'), h('p', { className: 'dim' }, 'Without photos, check history or harvest visits.'),
+    h('h3', {}, 'For onX, Google Earth and other apps'), h('p', { className: 'dim' }, 'Without photos, check history, harvest visits or tap counts.'),
     h('div', { className: 'row' }, btn('Share GPX', () => send([toGPX(flat(), typeName)], 'gpx', 'application/gpx+xml')), btn('Share KML', () => send([toKML(flat(), typeName)], 'kml', 'application/vnd.google-earth.kml+xml'))),
     h('p', { className: 'dim' }, 'A shared file cannot be taken back. Marking a place private later does not remove it from files already sent.'));
 }

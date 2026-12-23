@@ -3,15 +3,15 @@
 // its visits, or a custom type that only private places use.
 
 // Only these details are copied. Anything new added to the app stays out until listed here.
-const BASICS = ['id', 'kind', 'type', 'name', 'notes', 'species', 'status', 'coords', 'acc', 'how', 'created', 'updated', 'habitat', 'reason', 'restUntil'];
+const BASICS = ['id', 'kind', 'type', 'name', 'notes', 'species', 'status', 'coords', 'acc', 'how', 'created', 'updated', 'habitat', 'reason', 'restUntil', 'problem', 'fixed'];
 // How a plant was identified (idBy) is left out on purpose: whoever gets the file sees it as unconfirmed.
-const LOGS = ['checks', 'log'];
+const LOGS = ['checks', 'log', 'taps'];
 export const shareable = features => features.filter(f => !f.deleted && !f.private);
 export function forSharing(features, { logs = false } = {}) {
   return shareable(features).map(f => {
     const o = { partial: true };
     for (const k of logs ? [...BASICS, ...LOGS] : BASICS) if (f[k] !== undefined) o[k] = f[k];
-    if (o.log) o.log = o.log.filter(e => !e.removed);
+    for (const k of ['log', 'taps']) if (o[k]) o[k] = o[k].filter(e => !e.removed);
     return o;
   });
 }
@@ -30,6 +30,12 @@ const union = (a = [], b = [], key) => {
   for (const x of [...a, ...b]) { const k = x[key], had = m.get(k); if (!had || x.removed) m.set(k, x); } // a removal always wins
   return [...m.values()];
 };
+// Tap counts: one record a year. If two devices changed the same year, the later change is kept.
+const mergeTaps = (a = [], b = []) => {
+  const m = new Map();
+  for (const x of [...a, ...b]) if (!m.has(x.year) || x.at > m.get(x.year).at) m.set(x.year, x);
+  return [...m.values()].sort((x, y) => x.year - y.year);
+};
 // Merge one incoming place with the copy already here. Returns the place to keep.
 export function mergePlace(mine, theirs) {
   if (!mine) return theirs;
@@ -42,5 +48,7 @@ export function mergePlace(mine, theirs) {
   const log = union(mine.log, theirs.log, 'id').sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   if (checks.length || mine.checks || theirs.checks) v.checks = checks;
   if (log.length) v.log = log;
+  const taps = mergeTaps(mine.taps, theirs.taps);
+  if (taps.length) v.taps = taps;
   return v;
 }

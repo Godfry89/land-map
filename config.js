@@ -5,6 +5,7 @@ export const GROUPS = [
   { id: 'farming', name: 'Farming', icon: '🚜' },
   { id: 'hunting', name: 'Hunting', icon: '🎯' },
   { id: 'foraging', name: 'Foraging', icon: '🧺' },
+  { id: 'sugaring', name: 'Sugaring', icon: '🍁' },
   { id: 'land', name: 'Land and access', icon: '🧭' } // shared by every activity, and used when a type has no group
 ];
 // Pins are filed under a type's "id", so never change an id. Name, icon, color and group are safe to change.
@@ -33,6 +34,13 @@ export const TYPES = [
   { id: 'nut', group: 'foraging', name: 'Wild nuts', icon: '🌰', color: '#5d4037', kinds: ['point', 'area'] },
   { id: 'greens', group: 'foraging', name: 'Wild greens and herbs', icon: '🌿', color: '#388e3c', kinds: ['point', 'area'] },
   { id: 'avoid', group: 'foraging', name: 'Avoid: do not forage', icon: '🚫', color: '#d50000', kinds: ['point', 'line', 'area'] },
+  { id: 'maple', group: 'sugaring', name: 'Sugar maples', icon: '🍁', color: '#e65100', kinds: ['point', 'area'] },
+  { id: 'redmaple', group: 'sugaring', name: 'Red maples', icon: '🍁', color: '#ad1457', kinds: ['point', 'area'] },
+  { id: 'tubing', group: 'sugaring', name: 'Tubing line', icon: '〰️', color: '#00b8d4', kinds: ['line'], check: true },
+  { id: 'saptank', group: 'sugaring', name: 'Collection tank', icon: '🛢️', color: '#546e7a', kinds: ['point'], check: true },
+  { id: 'sappump', group: 'sugaring', name: 'Pump', icon: '⚙️', color: '#37474f', kinds: ['point'], check: true },
+  { id: 'sugarhouse', group: 'sugaring', name: 'Sugarhouse', icon: '🛖', color: '#6d4c41', kinds: ['point', 'area'] },
+  { id: 'sapproblem', group: 'sugaring', name: 'Line problem', icon: '🔧', color: '#d50000', kinds: ['point'] },
   { id: 'hazard', group: 'land', name: 'Hazard', icon: '⚠️', color: '#fbc02d', kinds: ['point', 'area'] },
   { id: 'other', group: 'land', name: 'Other', icon: '📍', color: '#5e35b1', kinds: ['point', 'line', 'area'] }
 ];
@@ -44,6 +52,8 @@ export const DRAW = [
   { type: 'pasture', kind: 'area', text: 'Pasture' },
   { type: 'foodplot', kind: 'area', text: 'Food plot' },
   { type: 'trees', kind: 'area', text: 'Tree planting' },
+  { type: 'tubing', kind: 'line', text: 'Sap tubing line' },
+  { type: 'maple', kind: 'area', text: 'Maple stand' },
   { type: 'avoid', kind: 'area', text: 'Avoid zone (do not forage)' }
 ];
 export const SPECIES = ['Black locust', 'Apple', 'Pear', 'Peach', 'Pecan', 'Walnut', 'Chestnut', 'Oak', 'Redwood'];

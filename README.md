@@ -9,6 +9,7 @@ An offline property map for an Android phone. It is a plain web page with no bui
 - `outlines.js`: state shapes for the single-state view. `search.js`: finding a property by address or ID.
 - `share.js`: what may go into a file for other people, and how files are merged.
 - `forage.js`: foraging spots: past harvests, resting, avoid zones.
+- `sugar.js`: maple tap counts and sap line problems.
 - `seasons.js`: hunting season dates, typed in by hand from each state's guide. Update it every year.
 - `app.js`: the screens. `geo.js`: distances, areas, survey and sign math. `files.js`: GPX, KML, GeoJSON and parcel downloads. `db.js`: storage on the phone.
 - `sw.js`: keeps the app available offline. **Change `VERSION` in this file every time any file changes**, or phones keep the old copy.

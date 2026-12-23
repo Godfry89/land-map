@@ -70,6 +70,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td{padding:4px;border-b
 .chips button{min-height:40px;padding:0 12px;border:1px solid var(--line);border-radius:20px;background:#fff;color:var(--ink);font:inherit;font-size:15px}
 .chips button.on{background:var(--go);color:#fff}
 .box{border:2px solid #f9a825;background:#fff8e1;border-radius:10px;padding:8px 12px;margin:10px 0}
+.pin.done{opacity:.5;filter:grayscale(1)}
 .pin.off{opacity:.65;border-style:dashed}
 .leaflet-tooltip.nm{background:#fffe;border:0;padding:1px 6px;font-size:13px;color:var(--ink);box-shadow:0 1px 3px #0006}
 .leaflet-tooltip.nm:before{display:none}
