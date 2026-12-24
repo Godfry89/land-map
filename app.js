@@ -43,7 +43,7 @@ function guard(fn) {
 }
 
 // ---------- State ----------
-const S = { map: MAPS[0].id, names: true, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, orangeDay: '', recorded: '', state: '' };
+const S = { map: MAPS[0].id, names: true, labelOff: [], labelOne: {}, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, orangeDay: '', recorded: '', state: '' };
 let features = new Map(), parcelSets = [], fix = null, follow = false, target = null, heading = null;
 const saveS = k => db.put('settings', S[k], k);
 const types = () => [...TYPES, ...S.types];
@@ -104,6 +104,35 @@ function pinIcon(f) {
   el.style.background = t.color;
   return L.divIcon({ className: '', html: el, iconSize: [34, 34], iconAnchor: [17, 41], tooltipAnchor: [14, -24] });
 }
+// Name labels: `names` is the main switch, `labelOff` lists types with labels off,
+// and `labelOne` holds single places set differently from their type.
+const ownLabel = f => S.labelOne[f.id] ?? !S.labelOff.includes(f.type);
+const saveLabels = async () => { await saveS('labelOff'); await saveS('labelOne'); await saveS('names'); drawFeatures(); };
+async function labelTypes(ids, on) {
+  S.labelOff = on ? S.labelOff.filter(i => !ids.includes(i)) : [...new Set([...S.labelOff, ...ids])];
+  // Off means off for every place of the type. Turning it on keeps names that were hidden one at a time.
+  for (const f of live()) if (ids.includes(f.type) && S.labelOne[f.id] !== false) delete S.labelOne[f.id];
+  await saveLabels();
+}
+async function labelPlace(f, on) {
+  if (on === !S.labelOff.includes(f.type)) delete S.labelOne[f.id]; else S.labelOne[f.id] = on;
+  if (on && !S.names) { S.names = true; toast('Name labels are turned back on'); }
+  await saveLabels();
+}
+function labelsSheet() {
+  const again = async run => { const y = $('sheet').scrollTop; await run(); labelsSheet(); $('sheet').scrollTop = y; };
+  const places = live(), one = places.filter(f => f.id in S.labelOne);
+  sheet('Name labels', h('p', { className: 'dim' }, 'Turns names on or off. The pins, lines and areas stay on the map.'),
+    check('Show name labels', S.names, v => again(async () => { S.names = v; await saveLabels(); })),
+    S.names ? GROUPS.map(g => {
+      const used = types().filter(t => groupOf(t) === g.id && places.some(f => f.type === t.id)), ids = used.map(t => t.id), off = ids.filter(i => S.labelOff.includes(i)).length;
+      if (!used.length) return null;
+      const all = check(`All ${g.name}`, !off, v => again(() => labelTypes(ids, v)), g.icon); all.firstChild.indeterminate = off > 0 && off < ids.length;
+      return [h('h3', {}, g.name), all, h('div', { className: 'dent' }, used.map(t => check(t.name, !S.labelOff.includes(t.id), v => again(() => labelTypes([t.id], v)), t.icon)))];
+    }) : h('p', { className: 'dim' }, 'All names are off. Your choices come back when you turn this on.'),
+    S.names && one.length > 0 && [h('h3', {}, 'Set one at a time'), one.map(f => check(title(f), ownLabel(f), v => again(() => labelPlace(f, v)), typeOf(f.type).icon))],
+    h('p', { className: 'dim' }, 'To change just one place, tap it on the map and use "Show its name on the map".'), h('div', { className: 'row' }, btn('Back to Filter', layersSheet)));
+}
 function drawFeatures() {
   shapeLayer.clearLayers(); pinLayer.clearLayers();
   for (const f of live()) {
@@ -112,7 +141,7 @@ function drawFeatures() {
     const l = f.kind === 'point' ? L.marker(f.coords[0], { icon: pinIcon(f), title: title(f) }).addTo(pinLayer)
       : f.kind === 'line' ? L.polyline(f.coords, { color: t.color, weight: 5 }).addTo(shapeLayer)
         : L.polygon(f.coords, { color: t.color, weight: f.type === 'boundary' ? 4 : 3, fillOpacity: f.type === 'boundary' ? 0 : 0.25 }).addTo(shapeLayer);
-    if (S.names) l.bindTooltip(document.createTextNode(title(f)).textContent.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])),
+    if (S.names && ownLabel(f)) l.bindTooltip(document.createTextNode(title(f)).textContent.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])),
       { permanent: true, className: 'nm', direction: f.kind === 'point' ? 'right' : 'center' });
     const tap = e => {
       if (picking) return;
@@ -436,6 +465,7 @@ async function showFeature(id) {
         const gone = { id, deleted: true, updated: now() };
         await db.removeFeature(id); await db.put('features', gone); features.set(id, gone); if (target) { target = null; updateNav(); drawMe(); } drawFeatures(); closeSheet(); toast('Deleted');
       }, () => showFeature(id)), 'bad')),
+    check('Show its name on the map', S.names && ownLabel(f), v => labelPlace(f, v)),
     isSpot(t) && spotParts(f, photos), isStand(f) && standParts(f), f.type === 'sapproblem' && problemParts(f),
     h('h3', {}, 'Photos'), file, h('div', { className: 'row' }, btn('Add photo', () => file.click())),
     h('div', { className: 'photos' }, photos.map(p => {
@@ -566,7 +596,7 @@ function layersSheet() {
   const fields = new Set(); for (const s of parcelSets) for (const p of s.items.slice(0, 50)) Object.keys(p.props).forEach(k => fields.add(k));
   const own = h('select', { onchange: guard(async () => { S.ownerField = own.value; await saveS('ownerField'); drawOwners(); }) }, h('option', { value: '' }, 'Choose…'), [...fields].sort().map(k => h('option', { value: k }, k))); own.value = S.ownerField;
   sheet('Filter',
-    check('Show names next to pins', S.names, async v => { S.names = v; await saveS('names'); drawFeatures(); }),
+    check('Show name labels', S.names, async v => { S.names = v; await saveLabels(); }), h('div', { className: 'row' }, btn('Choose which names show', labelsSheet)),
     h('h3', {}, 'Pins and areas'), h('div', { className: 'row' }, btn('Show all', () => setAll([])), btn('Hide all', () => setAll(types().map(t => t.id)))),
     GROUPS.map(groupBlock), h('p', { className: 'dim' }, '"Only" shows that group plus Land and access, so your boundary, signs and hazards stay on the map.'),
     h('h3', {}, 'Property lines'),
