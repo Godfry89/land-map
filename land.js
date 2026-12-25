@@ -66,8 +66,13 @@ export const fromText = t => [...String(t).matchAll(/\(([^()]+)\)/g)].map(m => m
   .filter(r => r.length > 3 && r.every(p => p.every(Number.isFinite)) && r[0][0] === r[r.length - 1][0] && r[0][1] === r[r.length - 1][1]);
 
 // ---------- Downloads ----------
-async function ask(url, options) {
-  const r = await fetch(url, { ...options, signal: AbortSignal.timeout(90000) });
+// These services sometimes drop a connection, so a request that gets no answer is tried up to three times.
+export async function ask(url, options, wait = 2000) {
+  let r;
+  for (let i = 1; !r; i++) try { r = await fetch(url, { ...options, signal: AbortSignal.timeout(90000) }); } catch (e) {
+    if (i === 3 || e.name === 'TimeoutError' || globalThis.navigator?.onLine === false) throw e;
+    await new Promise(ok => setTimeout(ok, wait * i));
+  }
   if (!r.ok) throw new Error(`error ${r.status}`);
   const j = await r.json();
   if (j.error) throw new Error(j.error.message || 'error');

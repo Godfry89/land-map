@@ -1,6 +1,6 @@
 // Keeps a copy of the app on the phone so it opens with no signal.
 // Do not edit VERSION or FILES by hand. Run `node release.mjs` before publishing.
-const VERSION = 'land-map-12';
+const VERSION = 'land-map-13';
 const FILES = {
   "index.html": "44b2bf9aed6c5c780b0a1332525a49a4807ddc3aeb86a0d76df2ab2ee1054e36",
   "style.css": "0c461bba197ecd659f2a68ef7634cf50b0a7b4b0f67e219bcf0a569af360afe5",
@@ -14,7 +14,7 @@ const FILES = {
   "forage.js": "7a744dae101c8b990c93707bea7b24352e4060fb5ba3932a7d760c6b242a8971",
   "seasons.js": "4256c1eb601a316fbf1345a8c60d2d4ddbd51e1ed02520947e11e9ec6658273d",
   "sugar.js": "75f66c30ac896f79a8a9eb855b91e701fe486c1f63cc0dc7e927bff37db32e66",
-  "land.js": "42e587d83dd0442dcd5c073468a2261309309eb9181563922c1db5b40869ef9e",
+  "land.js": "ae92a9dedb0d235d1fa39fae0625ab36db3520fc2284d276d9438a17fc1f2340",
   "geo.js": "45dd10102771586312bd041b9915fb83be06cb846899a4ffbfad016594c0c761",
   "db.js": "185fba408b6fab30bfc0bc261892167ec409c9513d060bbf3d916a5bfc17c3ec",
   "files.js": "e51fe6df2c1e74cba9f3629673663dac215eae19b5dc6ce797695692c9eca8c8",

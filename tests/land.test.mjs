@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { area, inRings } from '../geo.js';
-import { cellAt, cellBox, cellsIn, clipRing, fromText, fetchLand } from '../land.js';
+import { cellAt, cellBox, cellsIn, clipRing, fromText, fetchLand, ask } from '../land.js';
 const b = { south: 0, north: 1, west: 0, east: 1 };
 test('map squares: every point is inside its own square, and neighbors meet exactly', () => {
   const k = cellAt(44.34, -72.75), c = cellBox(k); assert.ok(c.south < 44.34 && c.north > 44.34 && c.west < -72.75 && c.east > -72.75);
@@ -26,4 +26,9 @@ test('one service failing does not lose the others, and a failed layer is never 
   const r = await fetchLand([k], { wet: { VT: async () => [sq], NH: async () => { throw new Error('should not be asked'); } }, flood: { VT: async () => [], both: async () => { throw new Error('down'); } }, soil: { both: async () => [] } }); console.error = err;
   assert.deepEqual(r.failed, ['Flood and river areas']); assert.equal(r.cells[k].wet.length, 1); assert.ok(!('flood' in r.cells[k])); assert.deepEqual(r.cells[k].soil, []);
   await assert.rejects(fetchLand([cellAt(40, -100)]), /Vermont and New Hampshire/);
+});
+test('a dropped connection is tried again, three times at most', async () => {
+  const real = globalThis.fetch; let n = 0, bad = 2;
+  globalThis.fetch = async () => { if (++n <= bad) throw new TypeError('Failed to fetch'); return new Response('{"a":1}'); };
+  try { assert.deepEqual(await ask('x', {}, 1), { a: 1 }); assert.equal(n, 3); n = 0; bad = 9; await assert.rejects(ask('x', {}, 1)); assert.equal(n, 3); } finally { globalThis.fetch = real; }
 });
