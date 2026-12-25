@@ -11,8 +11,9 @@ An offline property map for an Android phone. It is a plain web page with no bui
 - `forage.js`: foraging spots: past harvests, resting, avoid zones.
 - `sugar.js`: maple tap counts and sap line problems.
 - `seasons.js`: hunting season dates, typed in by hand from each state's guide. Update it every year.
+- `rescue.js`: writes full backups, and shows a way out if the app cannot start. It depends on no other file.
 - `app.js`: the screens. `geo.js`: distances, areas, survey and sign math. `files.js`: GPX, KML, GeoJSON and parcel downloads. `db.js`: storage on the phone.
-- `sw.js`: keeps the app available offline. **Change `VERSION` in this file every time any file changes**, or phones keep the old copy.
+- `sw.js`: keeps the app available offline. **Run `node release.mjs` before every publish.** It raises the version and records a fingerprint of each file. Without it, phones refuse the update and keep the old copy. A new file must be added to `FILES` in `sw.js`.
 - Tests: `node --test tests/*.mjs`
 
 Pins, photos, property lines and backups stay on the device. **Do not add backup files, addresses or owner names to this folder if it is public.**

@@ -52,3 +52,38 @@ export function mergePlace(mine, theirs) {
   if (taps.length) v.taps = taps;
   return v;
 }
+
+// A place the app can draw. Anything else is left alone in storage but not used.
+export const validPlace = f => typeof f?.id === 'string' && typeof f.updated === 'string' && (!!f.deleted || (['point', 'line', 'area'].includes(f.kind) && typeof f.type === 'string'
+  && Array.isArray(f.coords) && f.coords.length > 0 && f.coords.every(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 540)
+  && ['checks', 'log', 'taps'].every(k => f[k] == null || Array.isArray(f[k]))));
+// The time to put on a change. Always later than the last one, even if the phone's clock was set back.
+export function nextTime(old, t = new Date().toISOString()) {
+  const o = Date.parse(old || '');
+  return o >= Date.parse(t) ? new Date(o + 1).toISOString() : t;
+}
+// Read a backup or shared file. Newer files hold one photo per line and are read a piece at a time,
+// because a phone cannot hold a very large file as one piece of text.
+export async function readBackup(file) {
+  const broken = () => new Error('This is not a complete backup file. Nothing was changed.');
+  if (!/^\{"app":"land-map","version":1,"lines":true,/.test(await file.slice(0, 80).text())) {
+    let j; try { j = JSON.parse(await file.text()); } catch { throw broken(); }
+    if (j?.app !== 'land-map' || !Array.isArray(j.features) || !Array.isArray(j.photos)) throw new Error('This is not an Into the Woods backup.');
+    if (j.version > 1) throw new Error('This backup was made by a newer version of the app.');
+    return { head: j, async *photos() { yield* j.photos; } };
+  }
+  if (!(await file.slice(-3).text()).endsWith('\n]}')) throw broken();
+  async function *lines() {
+    const r = file.stream().pipeThrough(new TextDecoderStream()).getReader(); let buf = '';
+    for (;;) {
+      const { value, done } = await r.read(); if (done) return;
+      let from = buf.length; buf += value;
+      for (let i; (i = buf.indexOf('\n', from)) >= 0; from = 0) { yield buf.slice(0, i); buf = buf.slice(i + 1); }
+    }
+  }
+  const it = lines(), first = await it.next(); let head;
+  try { head = JSON.parse(first.value + ']}'); } catch { throw broken(); }
+  await it.return();
+  if (!Array.isArray(head.features)) throw broken();
+  return { head, async *photos() { let n = 0; for await (const l of lines()) if (n++ && l) { let p = null; try { p = JSON.parse(l.replace(/,$/, '')); } catch { /* counted as unreadable by the caller */ } yield p; } } };
+}

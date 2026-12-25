@@ -3,7 +3,7 @@ import * as db from './db.js';
 import { SEASONS, seasonStatus } from './seasons.js';
 import { TREES, SLOPES, FACING, WETNESS, REASONS, visits, resting, readyNow, zonesAt } from './forage.js';
 import { PROBLEMS, isStand, sugarYear, tapsOf, tapsIn, tapTotal, openProblems } from './sugar.js';
-import { shareable, forSharing, sharePackage, mergePlace } from './share.js';
+import { shareable, forSharing, sharePackage, mergePlace, validPlace, nextTime, readBackup } from './share.js';
 import { toGPX, toKML, readFile, fetchParcels } from './files.js';
 import { GROUPS, TYPES, DRAW, SPECIES, STATUSES } from './config.js';
 import { OUTLINES } from './outlines.js';
@@ -43,7 +43,7 @@ function guard(fn) {
 }
 
 // ---------- State ----------
-const S = { map: MAPS[0].id, names: true, labelOff: [], labelOne: {}, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, orangeDay: '', recorded: '', state: '' };
+const S = { map: MAPS[0].id, names: true, labelOff: [], labelOne: {}, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, orangeDay: '', recorded: '', state: '', draft: null, merged: null };
 let features = new Map(), parcelSets = [], fix = null, follow = false, target = null, heading = null;
 const saveS = k => db.put('settings', S[k], k);
 const types = () => [...TYPES, ...S.types];
@@ -251,20 +251,26 @@ function updateNav() {
 }
 
 // ---------- Sheets ----------
-let onClose = null;
+let onClose = null, typed = false;
+// Forms call this, so that a stray Back or ✕ asks once before losing what was typed.
+const keepTyping = () => { $('sheet').oninput = () => { typed = true; }; };
+function leaveSheet() {
+  if (typed) { typed = false; return toast('Not saved yet. Press again to close without saving.', 4000); }
+  closeSheet();
+}
 function sheet(name, ...kids) {
-  onClose?.(); onClose = null;
-  $('sheet').replaceChildren(h('header', {}, h('h2', {}, name), h('button', { className: 'x', ariaLabel: 'Close', onclick: closeSheet }, '✕')), ...kids.flat(Infinity).filter(Boolean));
+  onClose?.(); onClose = null; typed = false; $('sheet').oninput = null;
+  $('sheet').replaceChildren(h('header', {}, h('h2', {}, name), h('button', { className: 'x', ariaLabel: 'Close', onclick: leaveSheet }, '✕')), ...kids.flat(Infinity).filter(Boolean));
   $('sheet').hidden = false; $('sheet').scrollTop = 0;
 }
-function closeSheet() { onClose?.(); onClose = null; $('sheet').hidden = true; }
+function closeSheet() { onClose?.(); onClose = null; typed = false; $('sheet').hidden = true; }
 function confirmSheet(name, text, yes, run, back) {
   sheet(name, h('p', {}, text), h('div', { className: 'row' }, btn('Cancel', back || closeSheet), btn(yes, run, 'bad')));
 }
 // The phone's Back button closes the open sheet instead of leaving the app.
 history.replaceState({ root: 1 }, ''); history.pushState({}, '');
 addEventListener('popstate', () => {
-  if (!$('sheet').hidden) closeSheet(); else if (drawing) stopDraw(); else if (picking) stopPick(); else return history.back();
+  if (!$('sheet').hidden) leaveSheet(); else if (drawing) { if (drawing.past.length && drawing.pts.length > 1) toast('Save or close your drawing first'); else leaveDraw(); } else if (picking) stopPick(); else return history.back();
   history.pushState({}, '');
 });
 
@@ -301,7 +307,22 @@ function averageSheet(done) {
 }
 
 // ---------- Create and edit ----------
-async function store(f) { f.updated = now(); await db.put('features', f); features.set(f.id, f); drawFeatures(); showNag(); }
+// Save a place, with any new photos, in one step: either all of it is saved or none of it.
+async function store(f, photos = []) {
+  const v = { ...f, updated: nextTime(features.get(f.id)?.updated) };
+  await db.save({ features: [v], photos });
+  features.set(v.id, v); drawFeatures(); showNag(); others?.postMessage('changed');
+}
+// The app may be open twice, such as in Chrome and from its icon. Pick up what the other one saved.
+const others = 'BroadcastChannel' in window ? new BroadcastChannel('land-map') : null;
+async function reloadPlaces() {
+  if (!document.body.dataset.ready) return;
+  const fresh = (await db.all('features')).filter(validPlace);
+  if (fresh.length === features.size && fresh.every(f => features.get(f.id)?.updated === f.updated)) return;
+  features = new Map(fresh.map(f => [f.id, f])); drawFeatures(); showNag();
+}
+if (others) others.onmessage = guard(reloadPlaces);
+document.addEventListener('visibilitychange', guard(() => { if (document.visibilityState === 'visible') return reloadPlaces(); }));
 // A foraging spot is any foraging type except an avoid zone.
 const isSpot = t => groupOf(t) === 'foraging' && t.id !== 'avoid';
 const dayOf = d => day(d + 'T12:00'); // midday, so the time zone cannot shift the date
@@ -342,9 +363,11 @@ function editFeature(d) {
       if (v.type === 'sapproblem') v.problem = problem.value;
       if (latest && latest.type !== v.type) v.idBy = null; // a different plant needs identifying again
       await store(v);
+      if (!old && v.kind !== 'point') await clearDraft();
       if (S.hidden.includes(v.type)) { S.hidden = S.hidden.filter(t => t !== v.type); await saveS('hidden'); drawFeatures(); }
       toast('Saved'); showFeature(v.id);
     }, 'go')));
+  keepTyping();
 }
 // ---------- Foraging spots ----------
 const habitatText = f => { const x = f.habitat || {}; return [x.trees?.length && `Near ${x.trees.join(', ').toLowerCase()}`, x.slope, x.facing && `faces ${x.facing.toLowerCase()}`, x.wet].filter(Boolean).join(' · '); };
@@ -355,6 +378,7 @@ function identifySheet(f) {
   sheet('How was it identified?', field('Who or what identified it', how), h('p', { className: 'warn' }, 'This is only your own record. Into the Woods does not check it, and it never says whether anything is safe to eat.'),
     h('div', { className: 'row' }, btn('Cancel', () => showFeature(f.id)), btn('Save', () => { if (!how.value.trim()) throw new Error('Write how it was identified, or press Cancel.'); return save({ at: now(), how: how.value.trim() }); }, 'go')),
     f.idBy && h('div', { className: 'row' }, btn('Change back to unconfirmed', () => save(null))));
+  keepTyping();
 }
 function harvestSheet(f) {
   const date = h('input', { type: 'date', value: today(), max: today() }), amount = h('input', { maxLength: 80, placeholder: 'For example, 2 quarts' }), note = h('textarea'), pics = h('input', { type: 'file', accept: 'image/*', multiple: true });
@@ -363,14 +387,14 @@ function harvestSheet(f) {
       if (!date.value || date.value > today()) throw new Error('Choose a date that is not in the future.');
       const e = { id: uid(), date: date.value, amount: amount.value.trim(), note: note.value.trim() }, shots = [];
       for (const x of pics.files) shots.push(await shrink(x));
-      for (const x of shots) await db.put('photos', { id: uid(), featureId: f.id, logId: e.id, at: now(), ...x });
-      const v = features.get(f.id); await store({ ...v, log: [...(v.log || []), e] }); toast('Harvest saved'); showFeature(f.id);
+      const v = features.get(f.id); await store({ ...v, log: [...(v.log || []), e] }, shots.map(x => ({ id: uid(), featureId: f.id, logId: e.id, at: now(), ...x }))); toast('Harvest saved'); showFeature(f.id);
     }, 'go')));
+  keepTyping();
 }
 function removeVisit(f, e) {
   confirmSheet('Remove this harvest?', `${dayOf(e.date)} and any photos added with it will be removed.`, 'Remove', async () => {
-    for (const p of await db.photosOf(f.id)) if (p.logId === e.id) await db.put('photos', { id: p.id, featureId: f.id, at: now(), deleted: true });
-    const v = features.get(f.id); await store({ ...v, log: v.log.map(x => x.id === e.id ? { id: x.id, date: x.date, removed: true } : x) }); showFeature(f.id);
+    const gone = (await db.photosOf(f.id)).filter(p => p.logId === e.id).map(p => ({ id: p.id, featureId: f.id, at: now(), deleted: true }));
+    const v = features.get(f.id); await store({ ...v, log: v.log.map(x => x.id === e.id ? { id: x.id, date: x.date, removed: true } : x) }, gone); showFeature(f.id);
   }, () => showFeature(f.id));
 }
 function spotParts(f, photos) {
@@ -403,6 +427,7 @@ function tapSheet(f, year, back) {
       if (tapped.value && pulled.value && pulled.value < tapped.value) throw new Error('The pulled date is before the tapped date.');
       await put({ taps, tapped: tapped.value, pulled: pulled.value }); toast('Taps saved');
     }, 'go')), has && h('div', { className: 'row' }, btn(`Remove the ${year} record`, () => put({ removed: true }), 'bad')));
+  keepTyping();
 }
 function standParts(f) {
   const l = tapsOf(f), y = sugarYear(today()), back = () => showFeature(f.id);
@@ -451,9 +476,9 @@ async function showFeature(id) {
   const f = features.get(id); if (!f || f.deleted) return closeSheet();
   const t = typeOf(f.type), c = center(f), photos = (await db.photosOf(id)).filter(p => !p.deleted).sort((a, b) => b.at.localeCompare(a.at)), urls = [];
   const file = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: guard(async () => {
-    const n = file.files.length;
-    for (const x of file.files) await db.put('photos', { id: uid(), featureId: id, at: now(), ...await shrink(x) });
-    await store(features.get(id)); toast(n > 1 ? 'Photos saved' : 'Photo saved'); showFeature(id);
+    const n = file.files.length, shots = [];
+    for (const x of file.files) shots.push({ id: uid(), featureId: id, at: now(), ...await shrink(x) });
+    await store(features.get(id), shots); toast(n > 1 ? 'Photos saved' : 'Photo saved'); showFeature(id);
   }) });
   const info = [f.private && '🔒 Private', t.name, f.species, f.status].filter(Boolean).join(' · ');
   sheet(`${t.icon} ${title(f)}`, h('p', {}, info), size(f) && h('p', {}, h('strong', {}, size(f)), f.kind === 'area' ? ` · ${geo.fmtDist(geo.pathLength(f.coords, true))} around` : ''),
@@ -462,8 +487,8 @@ async function showFeature(id) {
     h('div', { className: 'row' }, btn('Take me there', () => navigateTo(f), 'go'), btn('Show on map', () => { closeSheet(); setFollow(false); f.kind === 'point' ? map.setView(c, Math.max(17, map.getZoom())) : map.fitBounds(f.coords, { padding: [30, 60] }); })),
     h('div', { className: 'row' }, btn('Edit details', () => editFeature(f)), btn(f.kind === 'point' ? 'Move' : 'Edit shape', () => f.kind === 'point' ? movePin(f) : startDraw(f)), btn('Delete', () =>
       confirmSheet('Delete this?', `"${title(f)}", its history and its ${photos.length} photo(s) will be removed from this device.`, 'Delete', async () => {
-        const gone = { id, deleted: true, updated: now() };
-        await db.removeFeature(id); await db.put('features', gone); features.set(id, gone); if (target) { target = null; updateNav(); drawMe(); } drawFeatures(); closeSheet(); toast('Deleted');
+        const gone = { id, deleted: true, updated: nextTime(features.get(id)?.updated) };
+        await db.save({ features: [gone] }); features.set(id, gone); others?.postMessage('changed'); if (target) { target = null; updateNav(); drawMe(); } drawFeatures(); closeSheet(); toast('Deleted');
       }, () => showFeature(id)), 'bad')),
     check('Show its name on the map', S.names && ownLabel(f), v => labelPlace(f, v)),
     isSpot(t) && spotParts(f, photos), isStand(f) && standParts(f), f.type === 'sapproblem' && problemParts(f),
@@ -472,7 +497,7 @@ async function showFeature(id) {
       const u = URL.createObjectURL(new Blob([p.data], { type: 'image/jpeg' })); urls.push(u);
       const img = h('img', { src: u, alt: `Photo from ${when(p.at)}`, onclick: () => img.classList.toggle('big') });
       return h('figure', {}, img, h('figcaption', {}, p.logId && `Harvest ${dayOf(f.log?.find(e => e.id === p.logId)?.date || today())}. `, p.taken && Math.abs(new Date(p.at) - new Date(p.taken)) > 3600000 ? `File dated ${when(p.taken)}, added ${day(p.at)}` : when(p.at), ' ', btn('Remove', () =>
-        confirmSheet('Remove this photo?', 'It will be removed from this app.', 'Remove', async () => { await db.put('photos', { id: p.id, featureId: id, at: now(), deleted: true }); await store(features.get(id)); showFeature(id); }, () => showFeature(id)), 'bad')));
+        confirmSheet('Remove this photo?', 'It will be removed from this app.', 'Remove', async () => { await store(features.get(id), [{ id: p.id, featureId: id, at: now(), deleted: true }]); showFeature(id); }, () => showFeature(id)), 'bad')));
     })),
     (t.check || f.checks?.length > 0) && [h('h3', {}, 'Check history'), checkForm(f), f.checks?.length ? h('table', {}, [...f.checks].reverse().map(k => h('tr', {}, h('td', {}, when(k.at)), h('td', {}, [k.status, k.note].filter(Boolean).join(': ') || 'Checked', k.away ? h('div', { className: 'dim' }, `Logged ${geo.fmtDist(k.away)} from the pin`) : '')))) : h('p', { className: 'dim' }, 'Never checked')]);
   onClose = () => urls.forEach(u => URL.revokeObjectURL(u));
@@ -504,7 +529,9 @@ function movePin(f) {
 let drawing = null;
 function drawSheet() {
   const start = (d, t) => btn(t, () => startDraw(null, d));
-  sheet('Draw or measure', h('h3', {}, 'Draw and save'), h('div', { className: 'types' }, DRAW.map(d =>
+  const d = S.draft;
+  sheet('Draw or measure', d && h('div', { className: 'box' }, h('strong', {}, 'You have an unfinished drawing'), h('div', {}, `${d.want.text || (d.edit ? title(features.get(d.edit) || { type: 'other' }) : d.area ? 'Area' : 'Line')}, ${d.pts.length} points`), h('div', { className: 'row' }, btn('Continue', continueDraft, 'go'), btn('Throw away', async () => { await clearDraft(); drawSheet(); }, 'bad'))),
+    h('h3', {}, 'Draw and save'), h('div', { className: 'types' }, DRAW.map(d =>
     h('button', { type: 'button', onclick: guard(() => startDraw(null, d)) }, h('i', {}, typeOf(d.type).icon), d.text))),
     h('div', { className: 'row' }, start({ kind: 'line' }, 'Other line'), start({ kind: 'area' }, 'Other area')),
     h('h3', {}, 'Just measure'), h('div', { className: 'row' }, start({ kind: 'line', measure: true }, 'Distance'), start({ kind: 'area', measure: true }, 'Area')),
@@ -516,6 +543,23 @@ function startDraw(edit, want = {}) {
   if (edit) map.fitBounds(edit.coords, { padding: [40, 160] });
   drawFeatures(); paintDraw();
 }
+// The drawing is kept as it is made, so a closed app or a stray tap does not lose it.
+async function saveDraft() {
+  const d = drawing; if (d && d.past.length && d.pts.length > 1) { S.draft = { pts: d.pts, area: d.area, edit: d.edit?.id || '', want: d.want }; await saveS('draft'); }
+}
+async function clearDraft() { if (S.draft) { S.draft = null; await saveS('draft'); } }
+function continueDraft() {
+  const d = S.draft, edit = d.edit ? features.get(d.edit) : null;
+  if (d.edit && (!edit || edit.deleted)) return clearDraft();
+  startDraw(edit, { ...d.want, kind: d.area ? 'area' : 'line' });
+  drawing.pts = d.pts.map(p => [...p]); drawing.past = [edit ? edit.coords.map(p => [...p]) : []];
+  map.fitBounds(drawing.pts, { padding: [40, 160] }); paintDraw();
+}
+async function leaveDraw() {
+  const d = drawing; stopDraw();
+  if (d.want.measure) return clearDraft();
+  if (S.draft && d.past.length && d.pts.length > 1) toast('Not saved yet. To finish it, tap Draw, then Continue.', 5000);
+}
 function stopDraw() { drawing = null; drawLayer.clearLayers(); $('draw').hidden = true; drawFeatures(); }
 // Remember the shape before each change, so Undo steps back through all of them.
 const remember = () => drawing.past.push(drawing.pts.map(p => [...p]));
@@ -526,7 +570,7 @@ function measureText() {
   return pts.length < 2 ? (pts.length ? 'Tap the next point' : 'Tap the map where it starts') : geo.fmtDist(geo.pathLength(pts));
 }
 function paintDraw() {
-  const d = drawing, text = h('strong', {}, measureText());
+  const d = drawing, text = h('strong', {}, measureText()); guard(saveDraft)();
   drawLayer.clearLayers();
   const shape = (d.area ? L.polygon : L.polyline)(d.pts, { color: '#d50000', weight: 3, fillOpacity: 0.15, interactive: false }).addTo(drawLayer);
   d.pts.forEach((p, i) => {
@@ -547,7 +591,7 @@ function paintDraw() {
   const bad = d.area ? d.pts.length < 3 || geo.selfCrosses(d.pts) : d.pts.length < 2;
   const save = btn('Save', async () => {
     const pts = d.pts, kind = d.area ? 'area' : 'line', edit = d.edit;
-    if (edit) { await store({ ...features.get(edit.id), coords: pts, kind }); stopDraw(); toast('Shape saved'); return showFeature(edit.id); }
+    if (edit) { await store({ ...features.get(edit.id), coords: pts, kind }); stopDraw(); await clearDraft(); toast('Shape saved'); return showFeature(edit.id); }
     stopDraw(); editFeature({ kind, type: d.want.type || '', coords: pts });
   }, 'go'); save.disabled = bad;
   $('draw').hidden = false;
@@ -556,7 +600,7 @@ function paintDraw() {
     h('div', { className: 'row' },
       btn('Add my spot', () => stale() ? toast('No current GPS position') : addVertex([fix.lat, fix.lon])),
       btn('Undo', () => { if (d.past.length) d.pts = d.past.pop(); paintDraw(); })),
-    h('div', { className: 'row' }, btn('Close', stopDraw), save)].filter(Boolean));
+    h('div', { className: 'row' }, btn('Close', leaveDraw), save)].filter(Boolean));
 }
 
 // ---------- List ----------
@@ -821,17 +865,13 @@ async function offlineSheet() {
 }
 
 // ---------- Backup ----------
-const b64 = buf => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1] || ''); r.onerror = () => no(r.error); r.readAsDataURL(new Blob([buf])); });
 const unb64 = async s => (await fetch('data:application/octet-stream;base64,' + s)).arrayBuffer();
 function download(parts, name, type) {
   const u = URL.createObjectURL(new Blob(parts, { type })); const a = h('a', { href: u, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000);
 }
 const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
-const photoText = async p => JSON.stringify({ ...p, data: p.data ? await b64(p.data) : undefined });
 async function backup() {
-  const photos = await db.all('photos'), started = now(), parts = [`{"app":"land-map","version":1,"made":${JSON.stringify(started)},"types":${JSON.stringify(S.types)},"recorded":${JSON.stringify(S.recorded)},"features":${JSON.stringify([...features.values()])},"parcels":${JSON.stringify(parcelSets)},"photos":[`];
-  for (let i = 0; i < photos.length; i++) parts.push((i ? ',' : '') + await photoText(photos[i]));
-  parts.push(']}');
+  const started = now(), parts = await rescue.fullBackup(started);
   const name = `into-the-woods-backup-PRIVATE-${stamp()}`;
   download(parts, name + '.json', 'application/json');
   S.lastBackup = started; await saveS('lastBackup'); showNag();
@@ -851,7 +891,8 @@ function copySheet(file) {
     h('p', { className: 'warn' }, 'This file has everything, including private spots and neighbors\' names. Send it only to yourself. To give places to someone else, use More, then Share places.'));
 }
 // ---------- Backup reminder: a bar that stays until it is dealt with ----------
-const changed = () => [...features.values()].filter(f => !S.lastBackup || f.updated > S.lastBackup).length;
+// Places merged from a file keep their old dates, so they are counted separately.
+const changed = () => Math.max([...features.values()].filter(f => !S.lastBackup || f.updated > S.lastBackup).length, S.merged && (!S.lastBackup || S.merged.at > S.lastBackup) ? S.merged.n : 0);
 const DAY = 864e5;
 function showNag() {
   const n = changed(), age = S.lastBackup ? (Date.now() - new Date(S.lastBackup)) / DAY : Infinity;
@@ -888,9 +929,8 @@ function shareSheet() {
     h('h3', {}, 'For someone using Into the Woods'), h('label', { className: 'c' }, pics, h('span', {}, 'Include photos')), h('label', { className: 'c' }, logs, h('span', {}, 'Include check history, harvest visits and tap counts')),
     h('div', { className: 'row' }, btn('Share an Into the Woods file', async () => {
       some(); const { photos, ...rest } = sharePackage(picked(), pics.checked ? await db.all('photos') : [], S.types, { logs: logs.checked, photos: pics.checked });
-      const parts = [JSON.stringify(rest).slice(0, -1) + ',"photos":['];
-      for (let i = 0; i < photos.length; i++) parts.push((i ? ',' : '') + await photoText(photos[i]));
-      parts.push(']}'); await send(parts, 'json', 'application/json');
+      const parts = await rescue.writeFile(rest, photos.length, i => photos[i]);
+      await send(parts, 'json', 'application/json');
     }, 'go')),
     h('h3', {}, 'For onX, Google Earth and other apps'), h('p', { className: 'dim' }, 'Without photos, check history, harvest visits or tap counts.'),
     h('div', { className: 'row' }, btn('Share GPX', () => send([toGPX(flat(), typeName)], 'gpx', 'application/gpx+xml')), btn('Share KML', () => send([toKML(flat(), typeName)], 'kml', 'application/vnd.google-earth.kml+xml'))),
@@ -898,35 +938,41 @@ function shareSheet() {
 }
 // Merge: for each item, the most recently changed copy wins. Check logs are combined.
 async function restore(file) {
-  let j; try { j = JSON.parse(await file.text()); } catch { throw new Error('This is not a complete backup file.'); }
-  if (j.app !== 'land-map' || !Array.isArray(j.features) || !Array.isArray(j.photos)) throw new Error('This is not an Into the Woods backup.');
-  if (j.version > 1) throw new Error('This backup was made by a newer version of the app.');
-  const okShape = f => typeof f?.id === 'string' && typeof f.updated === 'string' && (f.deleted || (['point', 'line', 'area'].includes(f.kind) && f.coords?.length && f.coords.every(p => Array.isArray(p) && p.every(Number.isFinite))));
-  if (!j.features.every(okShape)) throw new Error('This backup is damaged. Nothing was changed.');
-  let n = 0;
-  for (const f of j.features) {
-    const mine = features.get(f.id), v = mergePlace(mine, f);
+  const { head: j, photos } = await readBackup(file);
+  const good = j.features.filter(validPlace), bad = j.features.length - good.length;
+  if (bad && !good.length) throw new Error('This backup is damaged. Nothing was changed.');
+  // Places, property lines and types go in together, so a failure here changes nothing.
+  const next = new Map(); let n = 0;
+  for (const f of good) {
+    const mine = next.get(f.id) || features.get(f.id), v = mergePlace(mine, f);
     if (v !== mine && (!mine || f.updated > mine.updated)) n++;
-    if (v.deleted && !mine?.deleted) await db.removeFeature(f.id);
-    await db.put('features', v); features.set(v.id, v);
+    next.set(f.id, v);
   }
-  for (const p of j.photos) {
-    const owner = features.get(p.featureId), mine = await db.get('photos', p.id);
-    if (!owner || owner.deleted || mine?.deleted || (mine && !p.deleted)) continue;
-    await db.put('photos', p.deleted ? p : { ...p, data: await unb64(p.data) });
-  }
-  for (const t of j.types || []) if (!types().some(x => x.id === t.id)) S.types.push(t);
-  await saveS('types');
-  if (/^\d{4}-\d\d-\d\d$/.test(j.recorded || '') && j.recorded > S.recorded) { S.recorded = j.recorded; await saveS('recorded'); }
-  for (const s of j.parcels || []) if (!parcelSets.some(x => x.id === s.id)) { await db.put('parcels', s); parcelSets.push(s); }
-  if (Array.isArray(j.view)) { map.setView([j.view[0], j.view[1]], j.view[2]); }
-  drawFeatures(); drawParcels(); toast(`Backup merged. ${n} place${n === 1 ? "" : "s"} added or updated.`, 6000);
+  const newTypes = [...S.types, ...(j.types || []).filter(t => t?.id && t.name && !types().some(x => x.id === t.id))], lines = (j.parcels || []).filter(s => s?.id && Array.isArray(s.items) && !parcelSets.some(x => x.id === s.id));
+  const recorded = /^\d{4}-\d\d-\d\d$/.test(j.recorded || '') && j.recorded > S.recorded ? j.recorded : S.recorded, merged = n ? { at: now(), n } : S.merged;
+  await db.save({ features: [...next.values()], parcels: lines, settings: [['types', newTypes], ['recorded', recorded], ['merged', merged]] });
+  S.types = newTypes; S.recorded = recorded; S.merged = merged; parcelSets.push(...lines); for (const [k, v] of next) features.set(k, v);
+  if (Array.isArray(j.view)) map.setView([j.view[0], j.view[1]], j.view[2]);
+  drawFeatures(); drawParcels(); showNag(); others?.postMessage('changed');
+  // Photos go in one at a time. Merging the same file again picks up any that are missing.
+  let lost = 0, done = 0;
+  try {
+    for await (const p of photos()) {
+      if (!p?.id || !p.featureId || !(p.deleted || typeof p.data === 'string')) { lost++; continue; }
+      const owner = features.get(p.featureId), mine = await db.get('photos', p.id);
+      if (!owner || owner.deleted || mine?.deleted || (mine && !p.deleted)) continue;
+      let data; if (!p.deleted) try { data = await unb64(p.data); } catch { lost++; continue; }
+      await db.put('photos', p.deleted ? p : { ...p, data }); if (++done % 25 === 0) toast(`Adding photos: ${done} so far. Keep the app open.`, 60000);
+    }
+  } catch (e) { throw new Error(`Your places were added, but not all the photos${e.name === 'QuotaExceededError' ? ', because the phone is out of storage' : ''}. Merge the same file again to add the rest.`); }
+  toast([`Backup merged. ${n} place${n === 1 ? '' : 's'} added or updated.`, bad && `${bad} damaged place${bad === 1 ? '' : 's'} skipped.`, lost && `${lost} photo${lost === 1 ? '' : 's'} could not be read.`].filter(Boolean).join(' '), 8000);
 }
 function importSheet(items) {
   const n = k => items.filter(i => i.kind === k).length, sel = h('select', {}, types().filter(t => t.kinds.includes('point') || t.kinds.includes('area')).map(t => h('option', { value: t.id }, `${t.icon} ${t.name}`))); sel.value = 'other';
   sheet('Import', h('p', {}, `Found ${n('point')} pins, ${n('line')} lines and ${n('area')} areas.`), field('Save them all as', sel), h('p', { className: 'dim' }, 'You can change the type of each one later.'),
     h('div', { className: 'row' }, btn('Cancel', closeSheet), btn('Import', async () => {
-      for (const i of items) { const f = { id: uid(), kind: i.kind, type: sel.value, name: i.name, notes: i.notes, species: '', status: '', checks: [], coords: i.rings[0], created: now(), updated: now(), how: 'imported' }; await db.put('features', f); features.set(f.id, f); }
+      const add = items.map(i => ({ id: uid(), kind: i.kind, type: sel.value, name: i.name, notes: i.notes, species: '', status: '', checks: [], coords: i.rings[0], created: now(), updated: now(), how: 'imported' }));
+      await db.save({ features: add }); for (const f of add) features.set(f.id, f); showNag();
       drawFeatures(); map.fitBounds(L.latLngBounds(items.flatMap(i => i.rings[0])), { maxZoom: 17 }); closeSheet(); toast(`${items.length} places imported`);
     }, 'go')));
 }
@@ -956,20 +1002,26 @@ function typesSheet() {
 
 // ---------- Start ----------
 const go = { pin: pinSheet, draw: drawSheet, list: listSheet, layers: layersSheet, more: moreSheet };
-$('bar').onclick = guard(e => { const k = e.target.closest('button')?.dataset.go; if (!k) return; if (drawing?.pts.length && k !== 'layers') return toast('Save or close your drawing first'); if (drawing) stopDraw(); if (picking) stopPick(); return go[k](); });
-guard(async () => {
+$('bar').onclick = guard(e => { const k = e.target.closest('button')?.dataset.go; if (!k || !document.body.dataset.ready) return; if (drawing?.pts.length && k !== 'layers') return toast('Save or close your drawing first'); if (drawing) stopDraw(); if (picking) stopPick(); return go[k](); });
+(async () => {
   for (const k of Object.keys(S)) { const v = await db.get('settings', k); if (v !== undefined) S[k] = v; }
-  features = new Map((await db.all('features')).map(f => [f.id, f])); parcelSets = await db.all('parcels');
-  if (S.view) map.setView([S.view[0], S.view[1]], S.view[2]);
-  drawBase(); drawShade(); drawParcels(); drawFeatures(); startGPS();
-  const rec = recordingText();
-  if (rec && rec.left <= 30) toast(rec.text, 9000);
-  showNag();
-  navigator.storage?.persist?.();
-  if ('serviceWorker' in navigator) {
+  const saved = await db.all('features'), good = saved.filter(validPlace);
+  features = new Map(good.map(f => [f.id, f])); parcelSets = (await db.all('parcels')).filter(s => Array.isArray(s.items));
+  document.body.dataset.ready = '1'; dispatchEvent(new Event('app-ready'));
+  // From here the places are loaded. A problem in one part must not stop the others.
+  const part = async fn => guard(fn)();
+  await part(() => { if (S.view?.every(Number.isFinite)) map.setView([S.view[0], S.view[1]], S.view[2]); });
+  for (const fn of [drawBase, drawShade, drawParcels, drawFeatures, startGPS, showNag]) await part(fn);
+  await part(() => navigator.storage?.persist?.());
+  await part(async () => {
+    if (!('serviceWorker' in navigator)) return;
     if (navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', () => toast('Into the Woods was updated. Close and reopen it to use the new version.', 9000));
     await navigator.serviceWorker.register('sw.js');
-  }
-  document.body.dataset.ready = '1';
-  if (!(rec && rec.left <= 30)) await orangeReminder();
-})();
+  });
+  const rec = recordingText(), bad = saved.length - good.length;
+  if (bad) toast(`${bad} saved place${bad === 1 ? '' : 's'} could not be read and ${bad === 1 ? 'is' : 'are'} not shown. Make a backup and keep it.`, 9000);
+  else if (S.draft) toast('You have an unfinished drawing. Tap Draw to continue it.', 7000);
+  else if (rec && rec.left <= 30) toast(rec.text, 9000);
+  else await part(orangeReminder);
+  document.body.dataset.done = '1';
+})().catch(e => { console.error(e); rescue.show(`saved places could not be opened (${e?.message || e?.name || e})`); });
