@@ -11,6 +11,7 @@ An offline property map for an Android phone. It is a plain web page with no bui
 - `forage.js`: foraging spots: past harvests, resting, avoid zones.
 - `sugar.js`: maple tap counts and sap line problems.
 - `seasons.js`: hunting season dates, typed in by hand from each state's guide. Update it every year.
+- `land.js`: wetland, flood and soil layers for Vermont and New Hampshire.
 - `rescue.js`: writes full backups, and shows a way out if the app cannot start. It depends on no other file.
 - `app.js`: the screens. `geo.js`: distances, areas, survey and sign math. `files.js`: GPX, KML, GeoJSON and parcel downloads. `db.js`: storage on the phone.
 - `sw.js`: keeps the app available offline. **Run `node release.mjs` before every publish.** It raises the version and records a fingerprint of each file. Without it, phones refuse the update and keep the old copy. A new file must be added to `FILES` in `sw.js`.
@@ -20,4 +21,4 @@ Pins, photos, property lines and backups stay on the device. **Do not add backup
 
 Moving the app to a different web address starts it empty. Make a backup first, then merge it at the new address.
 
-Maps and parcels: Vermont Center for Geographic Information (VCGI), NH GRANIT, NH Department of Revenue Administration (parcels, for planning only and not for legal use) and U.S. Geological Survey. Map display: Leaflet (license in `vendor/`).
+Maps and parcels: Vermont Center for Geographic Information (VCGI), NH GRANIT, NH Department of Revenue Administration (parcels, for planning only and not for legal use), U.S. Geological Survey, Vermont Agency of Natural Resources (wetlands, river corridors), FEMA (flood zones) and USDA NRCS (soils). Map display: Leaflet (license in `vendor/`).

@@ -73,6 +73,8 @@ table{width:100%;border-collapse:collapse;font-size:14px}td{padding:4px;border-b
 .pin.done{opacity:.5;filter:grayscale(1)}
 .pin.off{opacity:.65;border-style:dashed}
 .leaflet-tooltip.nm{background:#fffe;border:0;padding:1px 6px;font-size:13px;color:var(--ink);box-shadow:0 1px 3px #0006}
+.key{display:flex;gap:10px;align-items:center;padding:3px 0;font-size:15px}
+.sw{flex:none;width:22px;height:22px;border-radius:4px;opacity:.75;border:1px solid #0004}
 .dent{padding-left:28px}
 .leaflet-tooltip.nm:before{display:none}
 .leaflet-tooltip.own{background:none;border:0;box-shadow:none;color:#fff;font-size:12px;font-weight:600;text-shadow:0 0 3px #000,0 0 3px #000,0 0 2px #000;padding:0}

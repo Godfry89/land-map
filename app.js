@@ -4,6 +4,7 @@ import { SEASONS, seasonStatus } from './seasons.js';
 import { TREES, SLOPES, FACING, WETNESS, REASONS, visits, resting, readyNow, zonesAt } from './forage.js';
 import { PROBLEMS, isStand, sugarYear, tapsOf, tapsIn, tapTotal, openProblems } from './sugar.js';
 import { shareable, forSharing, sharePackage, mergePlace, validPlace, nextTime, readBackup } from './share.js';
+import { LAYERS, COLORS, WORDS, MAX_CELLS, cellAt, cellsIn, fetchLand } from './land.js';
 import { toGPX, toKML, readFile, fetchParcels } from './files.js';
 import { GROUPS, TYPES, DRAW, SPECIES, STATUSES } from './config.js';
 import { OUTLINES } from './outlines.js';
@@ -43,7 +44,7 @@ function guard(fn) {
 }
 
 // ---------- State ----------
-const S = { map: MAPS[0].id, names: true, labelOff: [], labelOne: {}, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, orangeDay: '', recorded: '', state: '', draft: null, merged: null };
+const S = { map: MAPS[0].id, names: true, labelOff: [], labelOne: {}, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, orangeDay: '', recorded: '', state: '', draft: null, merged: null, landOn: [], landCells: {} };
 let features = new Map(), parcelSets = [], fix = null, follow = false, target = null, heading = null;
 const saveS = k => db.put('settings', S[k], k);
 const types = () => [...TYPES, ...S.types];
@@ -62,7 +63,9 @@ const map = L.map('map', { zoomControl: false, maxZoom: 20, minZoom: 4, tapHold:
 map.attributionControl.setPrefix(false);
 L.control.scale({ metric: false, position: 'bottomleft' }).addTo(map);
 map.createPane('parcels').style.zIndex = 350;
+map.createPane('land').style.zIndex = 340;
 map.createPane('shade').style.zIndex = 360;
+const landCanvas = L.canvas({ pane: 'land', padding: 0.3 }), landLayer = L.layerGroup().addTo(map);
 const parcelCanvas = L.canvas({ pane: 'parcels', padding: 0.3 });
 const parcelLayer = L.layerGroup().addTo(map), ownerLayer = L.layerGroup().addTo(map);
 const shapeLayer = L.layerGroup().addTo(map), pinLayer = L.layerGroup().addTo(map), meLayer = L.layerGroup().addTo(map), drawLayer = L.layerGroup().addTo(map), signLayer = L.layerGroup().addTo(map), shadeLayer = L.layerGroup().addTo(map), foundLayer = L.layerGroup().addTo(map);
@@ -180,8 +183,10 @@ map.on('click', e => {
   if (picking) return;
   if (S.state && stateAt(...p) !== S.state) return;
   if (S.parcels) for (const set of parcelSets) for (const q of set.items)
-    if (q.kind === 'area' && geo.inRings(p, q.rings)) return showParcel(q, set);
+    if (q.kind === 'area' && geo.inRings(p, q.rings)) return showParcel(q, set, p);
+  if (S.landOn.length && landAt(p)) sheet('What the maps say here', landParts(p));
 });
+map.on('moveend', guard(() => drawLand()));
 map.on('contextmenu', e => { if (!drawing && !picking) editFeature({ kind: 'point', coords: [[e.latlng.lat, e.latlng.lng]], how: 'placed on the map' }); });
 
 // ---------- Location ----------
@@ -643,6 +648,7 @@ function layersSheet() {
     check('Show name labels', S.names, async v => { S.names = v; await saveLabels(); }), h('div', { className: 'row' }, btn('Choose which names show', labelsSheet)),
     h('h3', {}, 'Pins and areas'), h('div', { className: 'row' }, btn('Show all', () => setAll([])), btn('Hide all', () => setAll(types().map(t => t.id)))),
     GROUPS.map(groupBlock), h('p', { className: 'dim' }, '"Only" shows that group plus Land and access, so your boundary, signs and hazards stay on the map.'),
+    h('h3', {}, 'Land layers'), h('div', { className: 'row' }, btn(`Wetlands, floods and soil${S.landOn.length ? ` (${S.landOn.length} on)` : ''}`, landSheet)),
     h('h3', {}, 'Property lines'),
     parcelSets.length ? [check('Show property lines', S.parcels, async v => { S.parcels = v; await saveS('parcels'); drawParcels(); }),
       fields.size ? [check('Show a label on each property when zoomed in', S.owners, async v => { S.owners = v; await saveS('owners'); drawOwners(); }), field('Label to show (often the owner)', own)] : null]
@@ -699,10 +705,10 @@ function parcelsSheet() {
 }
 const gappy = p => Object.values(STATES).some(s => s.incomplete?.includes(String(p.props.Town || '').toUpperCase()));
 const GAPPY = "The state's parcel data for this town is incomplete. Many lots are missing, so an outline may cover several properties and show the wrong address.";
-function showParcel(p, set) {
+function showParcel(p, set, at) {
   const rows = Object.entries(p.props).filter(([, v]) => v !== null && String(v).trim() !== '');
   sheet(p.name || p.props[S.ownerField] || p.props.Address || 'Property', h('p', {}, h('strong', {}, geo.fmtArea(geo.area(p.rings[0]))), p.rings.length > 1 ? ' (largest outline only)' : ' measured from the outline'),
-    h('p', { className: 'dim' }, `From ${set.name}, saved ${day(set.at)}. Approximate, not a survey.`), gappy(p) && h('p', { className: 'warn' }, GAPPY),
+    h('p', { className: 'dim' }, `From ${set.name}, saved ${day(set.at)}. Approximate, not a survey.`), gappy(p) && h('p', { className: 'warn' }, GAPPY), at && landParts(at),
     h('div', { className: 'row' }, btn('Copy outline to my places', () => editFeature({ kind: 'area', type: 'boundary', coords: p.rings[0], notes: 'Copied from tax map property lines, not a survey' }))),
     rows.length > 0 && h('table', {}, rows.map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, String(v))))));
 }
@@ -977,6 +983,71 @@ function importSheet(items) {
     }, 'go')));
 }
 
+// ---------- Wetland, flood and soil layers ----------
+// S.landCells lists the saved squares: { 'x/y': date saved }. The shapes themselves are loaded only when they are in view.
+const landLoaded = new Map(); let landDrawn = '';
+const landKey = k => `land/${k}`;
+async function drawLand(force) {
+  const want = S.landOn.length && map.getZoom() >= 12 ? cellsIn(box(), 400).filter(k => S.landCells[k]) : [];
+  for (const k of want) if (!landLoaded.has(k)) landLoaded.set(k, await db.get('settings', landKey(k)) || {});
+  for (const k of landLoaded.keys()) if (landLoaded.size > 80 && !want.includes(k)) landLoaded.delete(k);
+  const now = S.landOn.join() + '|' + want.join();
+  if (now === landDrawn && !force) return;
+  landDrawn = now; landLayer.clearLayers();
+  // Soil goes underneath, because it covers everything.
+  for (const id of ['soil', 'flood', 'wet']) if (S.landOn.includes(id)) for (const k of want) for (const s of landLoaded.get(k)?.[id] || [])
+    if (COLORS[s.c]) L.polygon(s.rings, { renderer: landCanvas, pane: 'land', stroke: false, fillColor: COLORS[s.c], fillOpacity: id === 'soil' ? 0.45 : 0.55, interactive: false }).addTo(landLayer);
+}
+const landAt = p => landLoaded.get(cellAt(...p));
+function landParts(p) {
+  const cell = S.landOn.length && landAt(p); if (!cell) return null;
+  const hits = id => (cell[id] || []).filter(s => geo.inRings(p, s.rings)), row = (name, lines) => h('tr', {}, h('td', {}, name), h('td', {}, lines.map(x => h('div', {}, x)))), rows = [];
+  const say = l => [...new Set(l.map(s => [WORDS[s.c], s.t].filter(Boolean).join(': ')))];
+  if (S.landOn.includes('wet')) { const w = hits('wet'); rows.push(row('Wetland', !cell.wet ? ['Not downloaded'] : w.length ? say(w) : ['None mapped here. Small ones are often missing from the map.'])); }
+  if (S.landOn.includes('flood')) {
+    const f = hits('flood'), z = f.filter(s => s.c !== 'fm'), lines = say(z);
+    if (cell.flood && !z.some(s => s.c !== 'rc')) lines.push(f.some(s => s.c === 'fm') ? 'Outside the FEMA flood zones shown on this map' : 'FEMA has no digital flood map here. Ask the town for its paper map.');
+    rows.push(row('Flood', cell.flood ? lines : ['Not downloaded']));
+  }
+  if (S.landOn.includes('soil')) {
+    const g = hits('soil')[0];
+    rows.push(row('Soil', !cell.soil ? ['Not downloaded'] : g ? [g.t, WORDS[g.c] || 'Drainage not rated', g.farm, g.floods && `Floods: ${g.floods.toLowerCase()}`].filter(Boolean) : ['No soil survey here']));
+  }
+  return [h('table', {}, rows), h('p', { className: 'dim' }, `Planning maps, saved ${day(S.landCells[cellAt(...p)])}. Not legal boundaries.`)];
+}
+function landSheet() {
+  const msg = h('p', { className: 'dim' }), seen = cellsIn(box(), MAX_CELLS), big = seen.length > MAX_CELLS, missing = seen.filter(k => !S.landCells[k]).length;
+  const get = btn(missing ? 'Get these layers for the map in view' : 'Download this area again', async () => {
+    const keys = cellsIn(box(), MAX_CELLS); if (keys.length > MAX_CELLS) throw new Error('That is too big an area. Zoom in and try again.');
+    get.disabled = true; msg.textContent = 'Downloading. This can take a minute…'; await stayAwake(true);
+    try {
+      const { cells, failed } = await fetchLand(keys);
+      if (failed.length === LAYERS.length) throw new Error('None of the map services answered. Check your signal, or try again later. Nothing was changed.');
+      // A layer that failed keeps whatever was saved for it before.
+      const put = []; for (const k of keys) put.push([k, { ...(S.landCells[k] ? await db.get('settings', landKey(k)) : null), ...cells[k] }]);
+      const saved = { ...S.landCells, ...Object.fromEntries(keys.map(k => [k, now()])) };
+      await db.save({ settings: [...put.map(([k, v]) => [landKey(k), v]), ['landCells', saved]] });
+      S.landCells = saved; for (const [k, v] of put) landLoaded.set(k, v);
+      if (!S.landOn.length) { S.landOn = ['wet']; await saveS('landOn'); }
+      await drawLand(true); landSheet();
+      toast(failed.length ? `Saved, except ${failed.join(' and ')}, which did not answer. Download again later to add ${failed.length === 1 ? 'it' : 'them'}.` : 'Saved. These layers now work here with no signal.', 8000);
+    } finally { get.disabled = false; msg.textContent = ''; stayAwake(false); }
+  }, 'go');
+  get.disabled = big;
+  const n = Object.keys(S.landCells).length;
+  sheet('Land layers', h('p', {}, 'For planning food plots, trees and crossings. They are not legal boundaries.'),
+    LAYERS.map(l => [check(l.name, S.landOn.includes(l.id), async v => {
+      S.landOn = v ? [...S.landOn, l.id] : S.landOn.filter(x => x !== l.id); await saveS('landOn'); await drawLand(); const y = $('sheet').scrollTop; landSheet(); $('sheet').scrollTop = y;
+      if (v && !big && missing === seen.length) toast('Nothing is downloaded for this area yet. Use the green button below.', 5000);
+      else if (v && map.getZoom() < 12) toast('Zoom in to see it.', 5000);
+    }, l.icon), S.landOn.includes(l.id) && h('div', { className: 'dent' }, l.keys.map(([, c, t]) => { const sw = h('i', { className: 'sw' }); sw.style.background = c; return h('div', { className: 'key' }, sw, t); }), h('p', { className: 'dim' }, l.note))]),
+    S.landOn.length > 0 && h('p', {}, 'Tap an empty part of the map to read what it says there.'),
+    h('div', { className: 'row' }, get), msg, h('p', { className: 'dim' }, big ? 'Zoom in to an area about 6 miles across to download.' : missing === 0 ? 'The area in view is saved on this phone.' : missing < seen.length ? 'Part of the area in view is saved.' : 'The area in view is not saved yet. Vermont and New Hampshire only.'),
+    n > 0 && h('div', { className: 'row' }, btn('Remove all saved land layers', () => confirmSheet('Remove saved land layers?', 'Your places are kept. You will need a signal to get the layers again.', 'Remove', async () => {
+      for (const k of Object.keys(S.landCells)) await db.del('settings', landKey(k)); S.landCells = {}; await saveS('landCells'); landLoaded.clear(); await drawLand(true); landSheet(); }, landSheet), 'bad')),
+    h('p', { className: 'dim' }, 'Sources: Vermont Agency of Natural Resources, NH GRANIT (National Wetlands Inventory), FEMA, USDA soil survey.'));
+}
+
 // ---------- More ----------
 async function moreSheet() {
   const e = await navigator.storage?.estimate?.() || {}, kept = await navigator.storage?.persisted?.();
@@ -1011,7 +1082,7 @@ $('bar').onclick = guard(e => { const k = e.target.closest('button')?.dataset.go
   // From here the places are loaded. A problem in one part must not stop the others.
   const part = async fn => guard(fn)();
   await part(() => { if (S.view?.every(Number.isFinite)) map.setView([S.view[0], S.view[1]], S.view[2]); });
-  for (const fn of [drawBase, drawShade, drawParcels, drawFeatures, startGPS, showNag]) await part(fn);
+  for (const fn of [drawBase, drawShade, drawLand, drawParcels, drawFeatures, startGPS, showNag]) await part(fn);
   await part(() => navigator.storage?.persist?.());
   await part(async () => {
     if (!('serviceWorker' in navigator)) return;
