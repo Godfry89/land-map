@@ -81,3 +81,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td{padding:4px;border-b
 .mid{border-radius:50%;background:#fffc;border:2px solid #d50000;opacity:.75}
 .vx{border-radius:50%;background:#fff;border:3px solid #d50000}
 .leaflet-control-scale{margin-bottom:22px!important}
+.plname span{position:absolute;white-space:nowrap;color:#fff;font:600 12px system-ui,sans-serif;text-shadow:0 0 3px #000,0 0 3px #000,0 0 2px #000,0 0 2px #000}
+.plname .big{color:#ffe0b2}
+.plname .town{font-size:16px;font-weight:700;letter-spacing:.04em}
+.plname .village{font-size:13px;font-style:italic}

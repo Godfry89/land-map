@@ -8,6 +8,8 @@ import { LAYERS, COLORS, WORDS, MAX_CELLS, cellAt, cellsIn, fetchLand } from './
 import { toGPX, toKML, readFile, fetchParcels } from './files.js';
 import { GROUPS, TYPES, DRAW, SPECIES, STATUSES } from './config.js';
 import { OUTLINES } from './outlines.js';
+import { TOWNS, PLACES } from './towns.js';
+import * as streets from './streets.js';
 import { parseSearch, matches, searchState, parseSpot, propertyAt, around } from './search.js';
 import { STATES, stateAt, MAPS, CREDIT, START_VIEW } from './states.js';
 
@@ -44,7 +46,7 @@ function guard(fn) {
 }
 
 // ---------- State ----------
-const S = { map: MAPS[0].id, names: true, labelOff: [], labelOne: {}, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, orangeDay: '', recorded: '', state: '', draft: null, merged: null, landOn: [], landCells: {} };
+const S = { map: MAPS[0].id, names: true, labelOff: [], labelOne: {}, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, orangeDay: '', recorded: '', state: '', draft: null, merged: null, landOn: [], landCells: {}, townsOn: true, streetsOn: true, streetCells: {} };
 let features = new Map(), parcelSets = [], fix = null, follow = false, target = null, heading = null;
 const saveS = k => db.put('settings', S[k], k);
 const types = () => [...TYPES, ...S.types];
@@ -64,6 +66,9 @@ map.attributionControl.setPrefix(false);
 L.control.scale({ metric: false, position: 'bottomleft' }).addTo(map);
 map.createPane('parcels').style.zIndex = 350;
 map.createPane('land').style.zIndex = 340;
+map.createPane('streets').style.zIndex = 345;
+map.createPane('roadnames').style.zIndex = 355;
+map.getPane('roadnames').style.pointerEvents = 'none';
 map.createPane('shade').style.zIndex = 360;
 const landCanvas = L.canvas({ pane: 'land', padding: 0.3 }), landLayer = L.layerGroup().addTo(map);
 const parcelCanvas = L.canvas({ pane: 'parcels', padding: 0.3 });
@@ -97,7 +102,7 @@ function drawShade() {
   if (OUTLINES[S.state]) L.polygon([[[-85, -400], [-85, 400], [85, 400], [85, -400]], ...OUTLINES[S.state]], { pane: 'shade', stroke: true, color: '#1f3a2a', weight: 2, fillColor: '#e9ece1', fillOpacity: 0.93, interactive: false }).addTo(shadeLayer);
 }
 async function chooseState(st) {
-  S.state = st; await saveS('state'); drawShade(); drawOwners();
+  S.state = st; await saveS('state'); drawShade(); drawOwners(); drawTowns(); drawStreets();
   const c = map.getCenter();
   if (st && stateAt(c.lat, c.lng) !== st) { setFollow(false); map.fitBounds(L.latLngBounds(OUTLINES[st].flat())); }
 }
@@ -126,7 +131,7 @@ function labelsSheet() {
   const again = async run => { const y = $('sheet').scrollTop; await run(); labelsSheet(); $('sheet').scrollTop = y; };
   const places = live(), one = places.filter(f => f.id in S.labelOne);
   sheet('Name labels', h('p', { className: 'dim' }, 'Turns names on or off. The pins, lines and areas stay on the map.'),
-    check('Show name labels', S.names, v => again(async () => { S.names = v; await saveLabels(); })),
+    check('Show names on my places', S.names, v => again(async () => { S.names = v; await saveLabels(); })),
     S.names ? GROUPS.map(g => {
       const used = types().filter(t => groupOf(t) === g.id && places.some(f => f.type === t.id)), ids = used.map(t => t.id), off = ids.filter(i => S.labelOff.includes(i)).length;
       if (!used.length) return null;
@@ -645,7 +650,7 @@ function layersSheet() {
   const fields = new Set(); for (const s of parcelSets) for (const p of s.items.slice(0, 50)) Object.keys(p.props).forEach(k => fields.add(k));
   const own = h('select', { onchange: guard(async () => { S.ownerField = own.value; await saveS('ownerField'); drawOwners(); }) }, h('option', { value: '' }, 'Choose…'), [...fields].sort().map(k => h('option', { value: k }, k))); own.value = S.ownerField;
   sheet('Filter',
-    check('Show name labels', S.names, async v => { S.names = v; await saveLabels(); }), h('div', { className: 'row' }, btn('Choose which names show', labelsSheet)),
+    check('Show names on my places', S.names, async v => { S.names = v; await saveLabels(); }), h('div', { className: 'row' }, btn('Choose which names show', labelsSheet)), streetParts(),
     h('h3', {}, 'Pins and areas'), h('div', { className: 'row' }, btn('Show all', () => setAll([])), btn('Hide all', () => setAll(types().map(t => t.id)))),
     GROUPS.map(groupBlock), h('p', { className: 'dim' }, '"Only" shows that group plus Land and access, so your boundary, signs and hazards stay on the map.'),
     h('h3', {}, 'Land layers'), h('div', { className: 'row' }, btn(`Wetlands, floods and soil${S.landOn.length ? ` (${S.landOn.length} on)` : ''}`, landSheet)),
@@ -1017,6 +1022,79 @@ function importSheet(items) {
     }, 'go')));
 }
 
+// ---------- Town and street names ----------
+const townLayer = L.layerGroup().addTo(map), streetLayer = L.layerGroup().addTo(map), nameLayer = L.layerGroup().addTo(map), streetCanvas = L.canvas({ pane: 'streets', padding: 0.3 });
+const placeName = (at, text, cls, turn = 0) => { const e = h('span', { className: cls }, text); e.style.transform = `translate(-50%,-50%) rotate(${turn.toFixed(1)}deg)`; return L.marker(at, { pane: 'roadnames', interactive: false, keyboard: false, icon: L.divIcon({ className: 'plname', html: e, iconSize: [0, 0] }) }); };
+// The town list is part of the app, so these need no download.
+function drawTowns() {
+  townLayer.clearLayers(); const z = map.getZoom(); if (!S.townsOn || z < 9) return;
+  const v = map.getBounds().pad(0.1), taken = [];
+  const put = (sets, cls, w) => { for (const st of Object.keys(sets)) if (!S.state || S.state === st) for (const [name, at] of Object.entries(sets[st])) {
+    if (!v.contains(at)) continue;
+    const p = map.latLngToContainerPoint(at), half = name.length * w / 2 + 4;
+    if (taken.some(q => Math.abs(q.x - p.x) < q.half + half && Math.abs(q.y - p.y) < 20)) continue;
+    taken.push({ x: p.x, y: p.y, half }); placeName(at, name, cls).addTo(townLayer);
+  } };
+  put(TOWNS, 'town', 9); if (z >= 12) put(PLACES, 'village', 7);
+}
+// S.streetCells lists the saved squares. The roads in them are loaded only when they are in view.
+const streetLoaded = new Map(), streetWait = new Map(); let streetLines = [], streetFor = null, streetTold = false, streetTurn = 0;
+const streetKey = k => `streets/${k}`;
+const streetBusy = new Map(); // squares being fetched right now, so two map moves share one download
+function getStreets(k, again) {
+  if (!again && streetLoaded.has(k)) return Promise.resolve();
+  if (!streetBusy.has(k)) streetBusy.set(k, loadStreets(k, again).finally(() => streetBusy.delete(k)));
+  return streetBusy.get(k);
+}
+async function loadStreets(k, again) {
+  let roads = !again && S.streetCells[k] ? await db.get('settings', streetKey(k)) : null;
+  if (!roads) {
+    roads = await streets.fetchStreets(k);
+    // Kept for next time. If the phone is full they still show now.
+    try { await db.save({ settings: [[streetKey(k), roads], ['streetCells', S.streetCells = { ...S.streetCells, [k]: now() }]] }); } catch (e) { delete S.streetCells[k]; console.error(e); }
+  }
+  streetLoaded.set(k, roads); streetFor = null;
+}
+const ruler = document.createElement('canvas').getContext('2d'); ruler.font = '600 12px system-ui,sans-serif';
+async function drawStreets() {
+  const turn = ++streetTurn, z = map.getZoom();
+  if (!S.streetsOn || z < 13) { streetLayer.clearLayers(); nameLayer.clearLayers(); streetFor = null; return; }
+  const want = streets.cellsIn(box()), tell = [];
+  await Promise.all(want.filter(k => !streetLoaded.has(k)).map(async k => {
+    if (!S.streetCells[k] && Date.now() < (streetWait.get(k) || 0)) return; // it just failed, so leave the server alone for a bit
+    try { await getStreets(k); } catch (e) { console.error('streets', e); streetWait.set(k, Date.now() + 15000); tell.push(k); }
+  }));
+  if (tell.length && !streetTold) { streetTold = true; toast('Street names did not load here. New areas need signal.', 6000); }
+  if (turn !== streetTurn) return; // the map has moved again
+  for (const k of streetLoaded.keys()) if (streetLoaded.size > 16 && !want.includes(k)) streetLoaded.delete(k);
+  const id = want.filter(k => streetLoaded.has(k)).join() + S.state;
+  if (id !== streetFor) {
+    streetFor = id; streetLayer.clearLayers();
+    streetLines = streets.join(want.flatMap(k => streetLoaded.get(k) || [])).filter(r => !S.state || r.s === S.state);
+    for (const r of streetLines) L.polyline(r.paths, { renderer: streetCanvas, pane: 'streets', color: r.k ? '#ffcc80' : '#fff', weight: r.k ? 4 : 2.5, opacity: 0.6, interactive: false }).addTo(streetLayer);
+  }
+  nameLayer.clearLayers(); const v = map.getSize(), near = map.getBounds().pad(0.5), lines = [];
+  for (const r of streetLines) if (r.n && (z >= 14 || r.k)) for (const p of r.paths) {
+    if (!near.intersects(L.latLngBounds(p))) continue;
+    // Only the part on or near the screen counts, so a long road is named where it can be seen.
+    let run = []; const add = () => { if (run.length > 1) lines.push({ n: r.n, k: r.k, pts: run }); run = []; };
+    p.forEach((q, i) => { if ([p[i - 1], q, p[i + 1]].some(x => x && near.contains(x))) { const c = map.latLngToContainerPoint(q); run.push([c.x, c.y]); } else add(); }); add();
+  }
+  for (const n of streets.placeNames(lines, [v.x, v.y], t => ruler.measureText(t).width + 8, { tight: z >= 17 })) placeName(map.containerPointToLatLng([n.x, n.y]), n.n, n.k ? 'road big' : 'road', n.turn).addTo(nameLayer);
+}
+map.on('moveend', guard(() => { drawTowns(); return drawStreets(); }));
+function streetParts() {
+  const msg = h('p', { className: 'dim' }), save = btn('Save street names for the map in view', async () => {
+    const keys = streets.cellsIn(box()); if (keys.length > streets.MAX_CELLS) throw new Error('That is too big an area. Zoom in and try again.');
+    save.disabled = true; let bad = 0, n = 0; await stayAwake(true);
+    try { for (const k of keys) { msg.textContent = `Saving ${++n} of ${keys.length}…`; try { await getStreets(k, true); } catch (e) { console.error(e); bad++; } } } finally { stayAwake(false); save.disabled = false; }
+    await drawStreets(); msg.textContent = !bad ? 'Saved. These street names now work with no signal.' : bad === keys.length ? 'Could not reach the road records. Check your signal and try again.' : `${bad} of ${keys.length} parts did not come through. Press the button again.`;
+  });
+  return [h('h3', {}, 'Town and street names'), check('Show town names', S.townsOn, async v => { S.townsOn = v; await saveS('townsOn'); drawTowns(); }),
+    check('Show streets and their names', S.streetsOn, async v => { S.streetsOn = v; await saveS('streetsOn'); await drawStreets(); }), h('div', { className: 'row' }, save), msg,
+    h('p', { className: 'dim' }, 'Zoom in to see streets. Any area you look at with signal is kept for later. Some roads shown are private, and some woods roads are missing. A road on the map is not permission to use it.')];
+}
+
 // ---------- Wetland, flood and soil layers ----------
 // S.landCells lists the saved squares: { 'x/y': date saved }. The shapes themselves are loaded only when they are in view.
 const landLoaded = new Map(); let landDrawn = '';
@@ -1116,7 +1194,7 @@ $('bar').onclick = guard(e => { const k = e.target.closest('button')?.dataset.go
   // From here the places are loaded. A problem in one part must not stop the others.
   const part = async fn => guard(fn)();
   await part(() => { if (S.view?.every(Number.isFinite)) map.setView([S.view[0], S.view[1]], S.view[2]); });
-  for (const fn of [drawBase, drawShade, drawLand, drawParcels, drawFeatures, startGPS, showNag]) await part(fn);
+  for (const fn of [drawBase, drawShade, drawTowns, () => { guard(drawStreets)(); }, drawLand, drawParcels, drawFeatures, startGPS, showNag]) await part(fn);
   await part(() => navigator.storage?.persist?.());
   await part(async () => {
     if (!('serviceWorker' in navigator)) return;

@@ -78,13 +78,13 @@ export async function ask(url, options, wait = 2000) {
   if (j.error) throw new Error(j.error.message || 'error');
   return j;
 }
-async function arcgis(url, b, where, fields, toShape) {
+export async function arcgis(url, b, where, fields, toShape) {
   const out = [];
   for (let page = 0, got = 0; page < 30; page++) {
     const j = await ask(`${url}/query?${new URLSearchParams({ f: 'json', where, outFields: ['OBJECTID', ...fields].join(), returnGeometry: 'true', inSR: '4326', outSR: '4326', geometry: `${b.west},${b.south},${b.east},${b.north}`,
       geometryType: 'esriGeometryEnvelope', spatialRel: 'esriSpatialRelIntersects', maxAllowableOffset: '0.00002', geometryPrecision: '6', orderByFields: 'OBJECTID', resultOffset: got })}`);
     if (!Array.isArray(j.features)) throw new Error('unexpected answer');
-    for (const f of j.features) if (f.geometry?.rings) { const s = toShape(f.attributes); if (s) out.push({ ...s, rings: f.geometry.rings.map(r => r.map(p => [p[1], p[0]])) }); }
+    for (const f of j.features) for (const part of ['rings', 'paths']) if (f.geometry?.[part]) { const s = toShape(f.attributes); if (s) out.push({ ...s, [part]: f.geometry[part].map(r => r.map(p => [p[1], p[0]])) }); }
     got += j.features.length;
     if (!j.exceededTransferLimit) return out;
     if (!j.features.length) break;
