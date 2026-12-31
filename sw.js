@@ -1,21 +1,22 @@
 // Keeps a copy of the app on the phone so it opens with no signal.
 // Do not edit VERSION or FILES by hand. Run `node release.mjs` before publishing.
-const VERSION = 'land-map-13';
+const VERSION = 'land-map-14';
 const FILES = {
   "index.html": "44b2bf9aed6c5c780b0a1332525a49a4807ddc3aeb86a0d76df2ab2ee1054e36",
   "style.css": "0c461bba197ecd659f2a68ef7634cf50b0a7b4b0f67e219bcf0a569af360afe5",
   "rescue.js": "8a6df86313fb8c3edcd1c22903ecf6be570ae9c21b8e5445289e35b868582fc4",
-  "app.js": "190c5dceea800b81dc26bb483c9479c2e759350d7baea84c998fca11f1905ad0",
+  "app.js": "af4baa67ee958663db360a10f254693c3e458867f71b7be8e01b62906a4fbcc6",
   "config.js": "e5c0d708e1bd0b48d0bc59aecda5a7159f2ea8f8efec0ca9f81b6fd97d502330",
   "states.js": "e04054efd22da202eb2f3f1e668c6ea47df026d0e02a5eb1c9d4eb2b336de390",
   "outlines.js": "ae21febd6b9539e4dda0d58df92c610dffc56c6926f6eae930e72ec731319e41",
-  "search.js": "e3fdb974d0fdb34533179390108e65e65d851df279ecb5ed8d0aae815ace1820",
+  "towns.js": "57fb1a9f1979e164ce6245727302964ee29f353a969bc28aa92d3f0fd25e1b43",
+  "search.js": "4fcfc9a94570f02a3da47139c4310f67f4f05d4005c86f230fa341f0efb07c93",
   "share.js": "bfb2dc636a1820414c3884ccdc2604b0183c8bd4c7a02b61c5ef53ebba74cbc6",
   "forage.js": "7a744dae101c8b990c93707bea7b24352e4060fb5ba3932a7d760c6b242a8971",
   "seasons.js": "4256c1eb601a316fbf1345a8c60d2d4ddbd51e1ed02520947e11e9ec6658273d",
   "sugar.js": "75f66c30ac896f79a8a9eb855b91e701fe486c1f63cc0dc7e927bff37db32e66",
   "land.js": "ae92a9dedb0d235d1fa39fae0625ab36db3520fc2284d276d9438a17fc1f2340",
-  "geo.js": "45dd10102771586312bd041b9915fb83be06cb846899a4ffbfad016594c0c761",
+  "geo.js": "462c27efb6f5fad802dfba27cc2391a4ba36c22fa0ddeed009c46c1411ac5410",
   "db.js": "185fba408b6fab30bfc0bc261892167ec409c9513d060bbf3d916a5bfc17c3ec",
   "files.js": "e51fe6df2c1e74cba9f3629673663dac215eae19b5dc6ce797695692c9eca8c8",
   "manifest.webmanifest": "017db00e2516db31fec5889be30fc6b4f6c06f3afa6084854a02879fb57362be",

@@ -65,3 +65,22 @@ test('address search', () => {
   assert.ok(matches(p('', 'CONCORD', { 'Parcel number': '13744' }), parseSearch('13744')));
   assert.ok(!whereFor('NH', parseSearch("1 O'Neil' OR 1=1 --")).replace(/'[^']*'/g, '').includes('1=1'));
 });
+import { parseSpot } from '../search.js';
+test('coordinates typed or pasted in the search box', () => {
+  for (const t of ['44.34, -72.75', '44.34 -72.75', '(44.34, -72.75)', '44.34,-72.75', '44.34, 72.75', '-72.75, 44.34', '44.34N 72.75W', 'N44.34 W72.75', 'N 44.34, W 72.75', '44.34° N, 72.75° W', 'W72.75 N44.34', 'Lat: 44.34 Long: -72.75', 'latitude 44.34, longitude -72.75',
+    '44°20\'24"N 72°45\'00"W', '44°20’24”N, 72°45’0”W', '44° 20.4\' N 72° 45\' W', '44°20\'24"N72°45\'0"W', '44.34, −72.75', 'geo:44.34,-72.75?z=17',
+    'https://www.google.com/maps/@44.34,-72.75,17z', 'https://www.google.com/maps/place/X/@44.1,-72.1,17z/data=!3m1!4b1!4m4!3m3!8m2!3d44.34!4d-72.75', 'https://maps.google.com/?q=44.34,-72.75', 'https://www.google.com/maps/search/?api=1&query=44.34%2C-72.75', 'https://www.google.com/maps/search/44.34,+-72.75']) {
+    const p = parseSpot(t); assert.ok(p, t); near(p[0], 44.34, 1e-6); near(p[1], -72.75, 1e-6);
+  }
+  for (const t of ['12 Main St, Barton', '000-000-00000', '00000000000', '13744', '12 34', '101-22', '25 summer st lancaster nh', '12.5', '40 N Main St', 'R1 22', '']) assert.equal(parseSpot(t), null, t);
+  for (const t of ['4.434, -72.75', '144.34, -72.75', 'https://maps.app.goo.gl/abc123']) assert.throws(() => parseSpot(t), Error, t);
+});
+test('Google Plus Codes', () => {
+  // Made-up spot in Waterbury, VT; the answers come from Google's own open-location-code library.
+  const full = '87P98782+228', want = [44.3150375, -72.749921875];
+  for (const t of [full, full.toLowerCase(), 'https://plus.codes/' + full, '8782+228 Waterbury, VT', '8782+228 Waterbury, Vermont, USA', '8782+228, Waterbury VT 05676', 'P98782+228 Waterbury VT']) {
+    const p = parseSpot(t); near(p[0], want[0], 1e-6, t); near(p[1], want[1], 1e-6, t);
+  }
+  assert.throws(() => parseSpot('8782+228'), /needs the town/); assert.throws(() => parseSpot('8782+228 Nowhereville, VT'), /not found/);
+  assert.throws(() => parseSpot('8782+228 Plymouth'), /Add VT or NH/);
+});

@@ -129,6 +129,14 @@ export function tilesFor(b, zMin, zMax) {
   }
   return out;
 }
+// Metres from a point to the closest edge of an outline.
+export function toEdge(p, ring) {
+  const kx = 111320 * Math.cos(p[0] * Math.PI / 180), ky = 110950, at = q => [(q[1] - p[1]) * kx, (q[0] - p[0]) * ky];
+  return Math.min(...ring.map((q, i) => {
+    const [ax, ay] = at(q), [bx, by] = at(ring[(i + 1) % ring.length]), dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(ax + t * dx, ay + t * dy);
+  }));
+}
 export function inRings(p, rings) {
   let inside = false;
   for (const r of rings) for (let i = 0, j = r.length - 1; i < r.length; j = i++) {

@@ -8,7 +8,7 @@ import { LAYERS, COLORS, WORDS, MAX_CELLS, cellAt, cellsIn, fetchLand } from './
 import { toGPX, toKML, readFile, fetchParcels } from './files.js';
 import { GROUPS, TYPES, DRAW, SPECIES, STATUSES } from './config.js';
 import { OUTLINES } from './outlines.js';
-import { parseSearch, matches, searchState } from './search.js';
+import { parseSearch, matches, searchState, parseSpot, propertyAt, around } from './search.js';
 import { STATES, stateAt, MAPS, CREDIT, START_VIEW } from './states.js';
 
 const $ = id => document.getElementById(id);
@@ -715,13 +715,14 @@ function showParcel(p, set, at) {
 
 // ---------- Find a property ----------
 let findText = '';
+const foundRow = p => h('button', { className: 'item', onclick: guard(() => showFound(p)) }, h('i', {}, '🏠'), h('span', {}, p.props.Address || p.name || 'No address listed', h('small', {}, [p.props.Town, p.props.SPAN || p.props['Parcel number'], p.rings && geo.fmtArea(geo.area(p.rings[0]))].filter(Boolean).join(' · '))));
 function findSheet() {
-  const q = h('input', { type: 'search', value: findText, placeholder: '12 Main St, Barton', enterKeyHint: 'search', ariaLabel: 'Address, SPAN or parcel number', onkeydown: e => { if (e.key === 'Enter') { q.blur(); go.click(); } } });
+  const q = h('input', { type: 'search', value: findText, placeholder: '12 Main St, Barton or 44.34, -72.75', enterKeyHint: 'search', ariaLabel: 'Address, coordinates, SPAN or parcel number', onkeydown: e => { if (e.key === 'Enter') { q.blur(); go.click(); } } });
   const st = h('select', {}, h('option', { value: '' }, 'Vermont and New Hampshire'), Object.entries(STATES).map(([k, v]) => h('option', { value: k }, v.name))); st.value = S.state;
   const out = h('div');
-  const row = p => h('button', { className: 'item', onclick: guard(() => showFound(p)) }, h('i', {}, '🏠'), h('span', {}, p.props.Address || p.name || 'No address listed', h('small', {}, [p.props.Town, p.props.SPAN || p.props['Parcel number'], p.rings && geo.fmtArea(geo.area(p.rings[0]))].filter(Boolean).join(' · '))));
+  const row = foundRow;
   const go = btn('Search', async () => {
-    findText = q.value; const spot = geo.parseCoord(q.value); if (spot) { closeSheet(); setFollow(false); return map.setView(spot, 17); }
+    findText = q.value; const spot = parseSpot(q.value); if (spot) return showSpot(spot);
     const w = parseSearch(q.value), pickSt = w.span ? 'VT' : w.state || st.value;
     if (!w.span && !w.words.length && !/\d/.test(w.id)) throw new Error('Type an address, a SPAN or a parcel number.');
     const saved = parcelSets.flatMap(s => s.items).filter(p => p.kind === 'area' && matches(p, w));
@@ -743,8 +744,9 @@ function findSheet() {
       else if (!seen.size) out.append(h('p', {}, 'Nothing found. Try just the number and street name, or the SPAN from a tax bill. Some properties have no address in the state records.'));
     } finally { go.disabled = false; }
   }, 'go');
-  sheet('Find a property', field('Address, SPAN or parcel number', q), field('Look in', st), h('div', { className: 'row' }, go), out,
-    h('p', { className: 'dim' }, 'SPAN is the property number on a Vermont tax bill. New Hampshire uses a parcel number, which can repeat from town to town. With no signal, only property lines saved on this phone are searched.'));
+  sheet('Find a property or a spot', field('Address, coordinates, SPAN or parcel number', q), field('Look in', st), h('div', { className: 'row' }, go), out,
+    h('p', { className: 'dim' }, 'SPAN is the property number on a Vermont tax bill. New Hampshire uses a parcel number, which can repeat from town to town. With no signal, only property lines saved on this phone are searched.'),
+    h('p', { className: 'dim' }, 'For coordinates, put latitude first: 44.34, -72.75. To copy them from Google Maps, press and hold a spot until the numbers show. Google Plus Codes work too. If the code is short, keep the town after it.'));
   q.focus();
 }
 async function showFound(p) {
@@ -758,6 +760,38 @@ async function showFound(p) {
   $('draw').hidden = false;
   $('draw').replaceChildren(h('strong', {}, p.props.Address || p.name || 'Property'), h('div', { className: 'dim' }, [p.props.Town, geo.fmtArea(geo.area(p.rings[0]))].filter(Boolean).join(' · ')),
     h('div', { className: 'row' }, btn('Details', () => showParcel(p, set)), btn('Take me there', () => { clearFound(); navigateTo({ kind: 'point', coords: [[c.lat, c.lng]], name: p.props.Address || 'Property' }); }), btn('Close', clearFound)));
+}
+// Go to typed coordinates, mark the spot, and show whose property it is on.
+async function showSpot(spot) {
+  const at = stateAt(...spot), text = spot.map(v => v.toFixed(6)).join(', ');
+  if (S.state && at !== S.state) { await chooseState(''); toast('Now showing both states'); }
+  closeSheet(); setFollow(false); foundLayer.clearLayers(); map.setView(spot, 17);
+  const mark = L.circleMarker(spot, { radius: 9, color: '#fff', weight: 3, fillColor: '#d50000', fillOpacity: 1, interactive: false }).addTo(foundLayer);
+  const bar = (says, more) => { $('draw').hidden = false; $('draw').replaceChildren(h('strong', {}, text), h('div', { className: 'dim' }, says), h('div', { className: 'row' }, more,
+    btn('Save as a pin', () => { clearFound(); editFeature({ kind: 'point', coords: [spot], how: 'entered as coordinates' }); }),
+    btn('Take me there', () => { clearFound(); navigateTo({ kind: 'point', coords: [spot], name: text }); }), btn('Close', clearFound))); };
+  const show = (list, set) => {
+    const p = list[0], also = list.length > 1 ? `. ${list.length - 1} more listed at this spot` : '';
+    const line = L.polygon(p.rings, { color: '#00e5ff', weight: 5, fillOpacity: 0.12 }).addTo(foundLayer); mark.bringToFront();
+    line.on('click', e => { if (drawing || picking) return; L.DomEvent.stop(e); showParcel(p, set); });
+    bar([p.props.Address || p.name || 'No address listed', p.props.Town, geo.fmtArea(geo.area(p.rings[0]))].filter(Boolean).join(' · ') + also, btn('Property', () => showParcel(p, set, spot)));
+  };
+  const beside = (near, says) => {
+    for (const p of near) L.polygon(p.rings, { color: '#00e5ff', weight: 2, dashArray: '6 6', fillOpacity: 0, interactive: false }).addTo(foundLayer);
+    mark.bringToFront();
+    bar(says, btn('Properties close by', () => sheet('Properties close by', h('p', { className: 'dim' }, 'Within about 200 feet of the spot, nearest first.'), near.map(foundRow)), 'go'));
+  };
+  let close = [];
+  for (const set of parcelSets) { const { on, near } = around(spot, set.items); if (on.length) return show(on, set); close = close.length ? close : near; }
+  if (!at) return bar('Outside Vermont and New Hampshire, so there are no property records here.');
+  bar('Looking up the property…');
+  let got, says = 'No property is listed here. It may be a road, water, or a gap in the state records.';
+  try { got = await propertyAt(spot, at); } catch (e) { console.error(e); says = 'Could not reach the state property records. That needs signal, unless property lines are saved for this area.'; }
+  if (!foundLayer.hasLayer(mark)) return; // closed, or another search started, while waiting
+  if (got) close = got.near;
+  if (got?.on.length) show(got.on, { name: 'state tax map records', at: now(), found: true });
+  else if (close.length) beside(close, 'This exact spot is not on a listed property. It may be on the road. The dotted outlines are properties close by.');
+  else bar(says);
 }
 function clearFound() { foundLayer.clearLayers(); $('draw').hidden = true; }
 $('find').onclick = guard(() => { if (drawing?.pts.length) return toast('Save or close your drawing first'); if (drawing) stopDraw(); if (picking) stopPick(); clearFound(); findSheet(); });
