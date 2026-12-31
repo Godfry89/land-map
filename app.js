@@ -11,7 +11,7 @@ import { OUTLINES } from './outlines.js';
 import { TOWNS, PLACES } from './towns.js';
 import * as streets from './streets.js';
 import { parseSearch, matches, searchState, parseSpot, propertyAt, around } from './search.js';
-import { STATES, stateAt, MAPS, CREDIT, START_VIEW } from './states.js';
+import { STATES, stateAt, MAPS, CREDIT, START_VIEW, VT_PHOTO, photoDate, vermontPhotoYear } from './states.js';
 
 const $ = id => document.getElementById(id);
 // Build page elements. Text always goes in as text, never as HTML.
@@ -46,7 +46,7 @@ function guard(fn) {
 }
 
 // ---------- State ----------
-const S = { map: MAPS[0].id, names: true, labelOff: [], labelOne: {}, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, orangeDay: '', recorded: '', state: '', draft: null, merged: null, landOn: [], landCells: {}, townsOn: true, streetsOn: true, streetCells: {} };
+const S = { map: MAPS[0].id, names: true, labelOff: [], labelOne: {}, parcels: true, owners: false, ownerField: 'Owner', hidden: [], types: [], parcelUrl: '', view: null, lastBackup: null, lastCopy: null, nagLater: null, orangeDay: '', recorded: '', state: '', draft: null, merged: null, landOn: [], landCells: {}, townsOn: true, streetsOn: true, streetCells: {}, photoYear: VT_PHOTO };
 let features = new Map(), parcelSets = [], fix = null, follow = false, target = null, heading = null;
 const saveS = k => db.put('settings', S[k], k);
 const types = () => [...TYPES, ...S.types];
@@ -94,7 +94,31 @@ let base;
 function drawBase() {
   base?.remove();
   const src = MAPS.find(m => m.id === S.map) || MAPS[0];
-  base = new StoredTiles({ src, maxNativeZoom: src.max, maxZoom: 20, attribution: CREDIT }).addTo(map);
+  base = new StoredTiles({ src, maxNativeZoom: src.max, maxZoom: 20 }).addTo(map);
+  drawCredit();
+}
+// The corner of the map says who made the map and, for a photo, when it was taken.
+const photoHere = () => { const c = map.getCenter(); return photoDate(S.map, map.getZoom(), stateAt(c.lat, c.lng), S.photoYear); };
+let credit = '';
+function drawCredit() {
+  const p = photoHere(), next = (p ? `<button type="button" id="photodate">Photo: ${p.short}</button> · ` : '') + CREDIT;
+  if (next === credit) return;
+  if (credit) map.attributionControl.removeAttribution(credit);
+  map.attributionControl.addAttribution(credit = next);
+}
+map.on('moveend', drawCredit);
+document.addEventListener('click', e => { if (e.target.id === 'photodate' && !drawing && !picking) guard(photoSheet)(); });
+async function checkPhotoYear() {
+  const c = map.getCenter(); if (stateAt(c.lat, c.lng) !== 'VT' || navigator.onLine === false) return;
+  const y = await vermontPhotoYear(c.lat, c.lng).catch(e => { console.error('photo year', e); });
+  if (y && y !== S.photoYear) { S.photoYear = y; await saveS('photoYear'); drawCredit(); }
+}
+async function photoSheet() {
+  const show = () => { const p = photoHere(); if (!p) return sheet('Photo date', h('p', {}, 'The map you have on now is not a photo. Choose an aerial photo at the bottom of Filter.'));
+    sheet('Photo date', h('p', {}, 'Taken: ', h('strong', {}, p.when)), h('p', { className: 'dim' }, p.note),
+      S.photoYear !== VT_PHOTO && h('p', { className: 'warn' }, 'Vermont has replaced its photo since this app was updated. Any map you saved before that still shows the older photo.'),
+      h('p', { className: 'dim' }, 'This is for the middle of the map. New trails, cuts, buildings and beaver ponds since then will not show.')); };
+  show(); const was = S.photoYear; await checkPhotoYear(); if (S.photoYear !== was && $('photodate') && !$('sheet').hidden) show();
 }
 // Single-state view: cover everything outside the chosen state. Pins stay visible.
 function drawShade() {
@@ -659,7 +683,8 @@ function layersSheet() {
       fields.size ? [check('Show a label on each property when zoomed in', S.owners, async v => { S.owners = v; await saveS('owners'); drawOwners(); }), field('Label to show (often the owner)', own)] : null]
       : [h('p', { className: 'dim' }, 'None added yet.'), h('div', { className: 'row' }, btn('Add property lines', parcelsSheet))],
     h('h3', {}, 'State to show'), [['', 'Vermont and New Hampshire'], ...Object.entries(STATES).map(([k, v]) => [k, v.name + ' only'])].map(([k, t]) => h('label', { className: 'c' }, h('input', { type: 'radio', name: 'st', checked: S.state === k, onchange: guard(() => chooseState(k)) }), h('span', {}, t))),
-    h('h3', {}, 'Map'), MAPS.map(m => h('label', { className: 'c' }, h('input', { type: 'radio', name: 'm', checked: S.map === m.id, onchange: guard(async () => { S.map = m.id; await saveS('map'); drawBase(); }) }), h('span', {}, m.name))));
+    h('h3', {}, 'Map'), MAPS.map(m => h('label', { className: 'c' }, h('input', { type: 'radio', name: 'm', checked: S.map === m.id, onchange: guard(async () => { S.map = m.id; await saveS('map'); drawBase(); }) }), h('span', {}, m.name))),
+    photoHere() && h('div', { className: 'row' }, btn('When was this photo taken?', photoSheet)));
 }
 
 // ---------- Property lines ----------
@@ -1194,7 +1219,7 @@ $('bar').onclick = guard(e => { const k = e.target.closest('button')?.dataset.go
   // From here the places are loaded. A problem in one part must not stop the others.
   const part = async fn => guard(fn)();
   await part(() => { if (S.view?.every(Number.isFinite)) map.setView([S.view[0], S.view[1]], S.view[2]); });
-  for (const fn of [drawBase, drawShade, drawTowns, () => { guard(drawStreets)(); }, drawLand, drawParcels, drawFeatures, startGPS, showNag]) await part(fn);
+  for (const fn of [drawBase, drawShade, drawTowns, () => { guard(drawStreets)(); }, () => { guard(checkPhotoYear)(); }, drawLand, drawParcels, drawFeatures, startGPS, showNag]) await part(fn);
   await part(() => navigator.storage?.persist?.());
   await part(async () => {
     if (!('serviceWorker' in navigator)) return;

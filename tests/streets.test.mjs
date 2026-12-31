@@ -22,3 +22,9 @@ test('map squares cover their area', () => {
   const [k] = cellsIn({ west: -72.75, east: -72.749, north: 44.341, south: 44.34 }), b = cellBox(k);
   assert.ok(b.west <= -72.75 && b.east >= -72.75 && b.south <= 44.34 && b.north >= 44.34);
 });
+import { photoDate } from '../states.js';
+test('photo dates', () => {
+  assert.equal(photoDate('topo', 15, 'VT'), null); assert.match(photoDate('vt-aerial', 15, 'VT').when, /April 16 to June 1, 2024/);
+  assert.equal(photoDate('vt-aerial', 15, 'VT', 2027).when, '2027'); assert.match(photoDate('vt-aerial', 15, 'NH').when, /2021 or spring 2022/);
+  assert.equal(photoDate('vt-aerial', 11, 'VT').short, 'mixed years'); assert.equal(photoDate('vt-aerial', 15, null).short, 'unknown');
+});

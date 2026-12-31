@@ -85,3 +85,4 @@ table{width:100%;border-collapse:collapse;font-size:14px}td{padding:4px;border-b
 .plname .big{color:#ffe0b2}
 .plname .town{font-size:16px;font-weight:700;letter-spacing:.04em}
 .plname .village{font-size:13px;font-style:italic}
+#photodate{border:0;background:none;padding:6px 2px;margin:-6px 0;font:inherit;color:inherit;text-decoration:underline;cursor:pointer}

@@ -60,3 +60,25 @@ export const MAPS = [
 ];
 export const CREDIT = 'Maps: VCGI, NH GRANIT, USGS';
 export const START_VIEW = [44.0, -72.0, 7];
+
+// ---------- When the aerial photo was taken ----------
+// Vermont's address always shows its newest statewide photo, so the year is also checked with the state (see vermontPhotoYear).
+// Flight dates are from the state's own notes for each photo set.
+export const VT_PHOTO = 2024;
+const VT_FLOWN = { 2024: 'April 16 to June 1, 2024', 2023: 'April 13 to May 7, 2023' };
+const CLEAREST = 'https://maps.vcgi.vermont.gov/arcgis/rest/services/EGC_services/IMG_VCGI_CLR_WM_CACHE/ImageServer';
+// Returns { short, when, note } for the photo at a spot, or null when the chosen map is not a photo.
+export function photoDate(mapId, zoom, state, year = VT_PHOTO) {
+  if (mapId !== 'vt-aerial' && mapId !== 'aerial') return null;
+  if (mapId === 'aerial' || zoom < 12) return { short: 'mixed years', when: 'Mixed years', note: (mapId === 'vt-aerial' ? 'Zoomed out this far, the app shows the national photo. Zoom in to see the state photo and its date. ' : '') + 'The national photo is pieced together from different years, and this service does not say which year is where.' };
+  if (state === 'VT') return { short: VT_FLOWN[year] ? `spring ${year}` : String(year), when: VT_FLOWN[year] || String(year), note: 'Vermont took this photo over several weeks. The exact day for one spot is not given.' };
+  if (state === 'NH') return { short: 'spring 2021 or 2022', when: 'Spring 2021 or spring 2022', note: 'New Hampshire took this photo over two springs. Its records do not say which year is where.' };
+  return { short: 'unknown', when: 'Not known here', note: 'Photo dates are known for Vermont and New Hampshire only.' };
+}
+// Ask Vermont which year its photo is at a spot. Returns null if it does not say.
+export async function vermontPhotoYear(lat, lon) {
+  const r = await fetch(`${CLEAREST}/identify?${new URLSearchParams({ f: 'json', geometryType: 'esriGeometryPoint', geometry: JSON.stringify({ x: lon, y: lat, spatialReference: { wkid: 4326 } }), returnGeometry: 'false', returnCatalogItems: 'true', pixelSize: '0.6' })}`, { signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`error ${r.status}`);
+  const y = (await r.json()).catalogItems?.features?.[0]?.attributes?.YEAR;
+  return y > 2000 && y < 2100 ? y : null;
+}

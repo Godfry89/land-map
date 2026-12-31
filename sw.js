@@ -1,13 +1,13 @@
 // Keeps a copy of the app on the phone so it opens with no signal.
 // Do not edit VERSION or FILES by hand. Run `node release.mjs` before publishing.
-const VERSION = 'land-map-15';
+const VERSION = 'land-map-16';
 const FILES = {
   "index.html": "44b2bf9aed6c5c780b0a1332525a49a4807ddc3aeb86a0d76df2ab2ee1054e36",
-  "style.css": "88f0cf816c8d706f9679b8a296363bf4f477855d7893ed4862754c12edc34f26",
+  "style.css": "3e8a58743297922885c016515b91b3a41111182e770bca583b64a06050c94efc",
   "rescue.js": "8a6df86313fb8c3edcd1c22903ecf6be570ae9c21b8e5445289e35b868582fc4",
-  "app.js": "453fc43fd9c6363d740efa45f9201912023146c88a00a2998b69f852d286cb90",
+  "app.js": "e8ae028ec86059b96fe2b825af9e8395bff091904ab27b6d8c07e96591861870",
   "config.js": "e5c0d708e1bd0b48d0bc59aecda5a7159f2ea8f8efec0ca9f81b6fd97d502330",
-  "states.js": "e04054efd22da202eb2f3f1e668c6ea47df026d0e02a5eb1c9d4eb2b336de390",
+  "states.js": "24ea066dbffcfbda59f426ec11141b465a8309ed30b23a174892b7c9be7ec422",
   "outlines.js": "ae21febd6b9539e4dda0d58df92c610dffc56c6926f6eae930e72ec731319e41",
   "towns.js": "57fb1a9f1979e164ce6245727302964ee29f353a969bc28aa92d3f0fd25e1b43",
   "streets.js": "f655432d8133928dbb9c5f9c4ef5a1eed7e88e9e401d9ebd07df71f3f459b893",
